@@ -28,13 +28,27 @@ export function SectionEditor({
   onMoveSection,
   onDuplicateSection,
   onDeleteSection,
-  onUpdateCommercials
+  onUpdateCommercials,
+  invoiceSelection,
+  onSelectInvoiceCell,
+  onUndoInvoice,
+  onRedoInvoice,
+  canUndoInvoice,
+  canRedoInvoice
 }) {
   const currencySymbol = proposal.currency === 'USD' ? '$' : '₹';
   const isInvoice = proposal.documentType === 'invoice';
 
   if (isInvoice) {
     const items = proposal.invoiceItems || [];
+    const baseColumns = [
+      { key: 'number', label: 'S. No.' },
+      { key: 'description', label: 'Description' },
+      { key: 'qty', label: 'Qty' },
+      { key: 'rate', label: 'Rate' },
+      { key: 'amount', label: 'Amount' }
+    ];
+    const columns = proposal.invoiceColumns || baseColumns;
     const { netSubtotal, totalDiscount, cgstAmount, sgstAmount, totalDue } = calculateInvoiceTotals(items, proposal.cgstPct, proposal.sgstPct);
 
     const handleAddInvoiceItem = () => {
@@ -61,11 +75,45 @@ export function SectionEditor({
       onUpdateField('invoiceItems', updated);
     };
 
+    const selectedRow = invoiceSelection?.row;
+    const selectedColumn = invoiceSelection?.column || 'description';
+    const selectedColumnIndex = Math.max(0, columns.findIndex((column) => column.key === selectedColumn));
+    const insertInvoiceRow = (offset) => {
+      const index = selectedRow == null ? items.length : Math.max(0, Math.min(items.length, selectedRow + offset));
+      const newItem = { id: `inv-${Date.now()}`, description: 'New Service Line Item', detail: '', qty: 1, unit: 'hrs', rate: 0, discountPct: 0, taxPct: 18 };
+      onUpdateField('invoiceItems', [...items.slice(0, index), newItem, ...items.slice(index)]);
+      onSelectInvoiceCell?.({ row: index, column: 'description' });
+    };
+    const deleteSelectedInvoiceRow = () => {
+      if (selectedRow == null || !items[selectedRow]) return;
+      onUpdateField('invoiceItems', items.filter((_, index) => index !== selectedRow));
+      onSelectInvoiceCell?.({ row: null, column: 'description' });
+    };
+    const insertInvoiceColumn = (offset) => {
+      const key = `custom_${Date.now()}`;
+      const index = Math.max(0, Math.min(columns.length, selectedColumnIndex + offset));
+      onUpdateField('invoiceColumns', [...columns.slice(0, index), { key, label: 'New column' }, ...columns.slice(index)]);
+      onSelectInvoiceCell?.({ row: selectedRow ?? 0, column: key });
+    };
+    const deleteSelectedInvoiceColumn = () => {
+      if (!selectedColumn || baseColumns.some((column) => column.key === selectedColumn)) return;
+      onUpdateField('invoiceColumns', columns.filter((column) => column.key !== selectedColumn));
+      onSelectInvoiceCell?.({ row: selectedRow ?? 0, column: 'description' });
+    };
+    const updateInvoiceColumn = (key, label) => {
+      onUpdateField('invoiceColumns', columns.map((column) => column.key === key ? { ...column, label } : column));
+    };
+
     return (
       <section className="editor panel">
-        <h2>Invoice Settings & Header</h2>
+        <div className="invoice-form-heading">
+          <div><p>STANDARD INVOICE</p><h2>Customize invoice</h2></div>
+          <span>Saved automatically</span>
+        </div>
 
+        <div className="invoice-form-scroll">
         <div className="form-grid">
+          {proposal.invoiceStyle === 'standard' && <label><span>Invoice title</span><input aria-label="Invoice title" value={proposal.proposalTitle || 'Invoice'} onChange={(e) => onUpdateField('proposalTitle', e.target.value)} /></label>}
           <label>
             <span>Invoice Number</span>
             <input
@@ -74,7 +122,7 @@ export function SectionEditor({
             />
           </label>
 
-          <label>
+          {proposal.invoiceStyle !== 'standard' && <label>
             <span>Invoice Status Tag</span>
             <select
               value={proposal.invoiceStatus || 'PENDING'}
@@ -84,13 +132,13 @@ export function SectionEditor({
               <option value="PAID">PAID</option>
               <option value="OVERDUE">OVERDUE</option>
             </select>
-          </label>
+          </label>}
 
           <label>
             <span>Issued Date</span>
             <input
-              type="date"
-              value={proposal.date || ''}
+              type="text"
+              value={proposal.date || (proposal.invoiceStyle === 'standard' ? 'Sep 10, 2026' : '')}
               onChange={(e) => onUpdateField('date', e.target.value)}
             />
           </label>
@@ -98,8 +146,8 @@ export function SectionEditor({
           <label>
             <span>Due Date</span>
             <input
-              type="date"
-              value={proposal.validUntil || ''}
+              type="text"
+              value={proposal.validUntil || (proposal.invoiceStyle === 'standard' ? 'Oct 10, 2026' : '')}
               onChange={(e) => onUpdateField('validUntil', e.target.value)}
             />
           </label>
@@ -114,6 +162,21 @@ export function SectionEditor({
             </select>
           </label>
         </div>
+
+        {proposal.invoiceStyle === 'standard' && <details className="invoice-label-settings"><summary>Document labels</summary><div className="form-grid">
+          {[
+            ['invoiceNumberLabel', 'Invoice number label', 'Invoice no.'],
+            ['issuedLabel', 'Issued label', 'Issued'],
+            ['dueLabel', 'Due label', 'Due'],
+            ['termsLabel', 'Terms label', 'Terms'],
+            ['billToLabel', 'Bill to label', 'Bill to'],
+            ['subtotalLabel', 'Subtotal label', 'Subtotal'],
+            ['cgstLabel', 'CGST label', `CGST (${typeof proposal.cgstPct === 'number' ? proposal.cgstPct : 9}%)`],
+            ['sgstLabel', 'SGST label', `SGST (${typeof proposal.sgstPct === 'number' ? proposal.sgstPct : 9}%)`],
+            ['totalDueLabel', 'Total due label', 'Total due'],
+            ['paymentDetailsLabel', 'Payment details label', 'Payment details']
+          ].map(([field, caption, fallback]) => <label key={field}><span>{caption}</span><input aria-label={caption} value={proposal[field] ?? fallback} onChange={(e) => onUpdateField(field, e.target.value)} /></label>)}
+        </div></details>}
 
         <h3 style={{ marginTop: '24px', fontSize: '16px', color: '#1e1b4b' }}>Company (Seller) Details</h3>
         <div className="form-grid">
@@ -155,6 +218,7 @@ export function SectionEditor({
               }}
             />
           </label>
+          {proposal.invoiceStyle === 'standard' && proposal.companyPhone && <label><span>Company phone</span><input value={proposal.companyPhone} onChange={(e) => onUpdateField('companyPhone', e.target.value)} /></label>}
         </div>
 
         <h3 style={{ marginTop: '24px', fontSize: '16px', color: '#1e1b4b' }}>Client (Bill To) Details</h3>
@@ -166,26 +230,6 @@ export function SectionEditor({
               onChange={(e) => onUpdateField('preparedFor', e.target.value)}
             />
           </label>
-          {proposal.invoiceStyle === 'standard' && (
-            <>
-              <label>
-                <span>Attention / Department</span>
-                <input
-                  value={proposal.clientAttention || ''}
-                  placeholder="Attn: Priya Raman, Finance"
-                  onChange={(e) => onUpdateField('clientAttention', e.target.value)}
-                />
-              </label>
-              <label>
-                <span>Client Email</span>
-                <input
-                  value={proposal.clientEmail || ''}
-                  placeholder="accounts@example.com"
-                  onChange={(e) => onUpdateField('clientEmail', e.target.value)}
-                />
-              </label>
-            </>
-          )}
           <label>
             <span>Payment Terms</span>
             <input
@@ -221,25 +265,32 @@ export function SectionEditor({
           <table className="commercial-editor-table">
             <thead>
               <tr>
-                <th>Description</th>
+                <th><input aria-label="Invoice column description" value={columns.find((column) => column.key === 'description')?.label || 'Description'} onFocus={() => onSelectInvoiceCell?.({ row: selectedRow ?? 0, column: 'description' })} onChange={(e) => updateInvoiceColumn('description', e.target.value)} /></th>
                 {proposal.invoiceStyle === 'standard' ? (
                   <th style={{ width: '150px' }}>Detail / Subtitle</th>
                 ) : (
                   <th style={{ width: '100px' }}>HSN/SAC</th>
                 )}
-                <th style={{ width: '70px' }}>Qty</th>
-                <th style={{ width: '100px' }}>Rate</th>
+                <th style={{ width: '70px' }}><input aria-label="Invoice column qty" value={columns.find((column) => column.key === 'qty')?.label || 'Qty'} onFocus={() => onSelectInvoiceCell?.({ row: selectedRow ?? 0, column: 'qty' })} onChange={(e) => updateInvoiceColumn('qty', e.target.value)} /></th>
+                <th style={{ width: '100px' }}><input aria-label="Invoice column rate" value={columns.find((column) => column.key === 'rate')?.label || 'Rate'} onFocus={() => onSelectInvoiceCell?.({ row: selectedRow ?? 0, column: 'rate' })} onChange={(e) => updateInvoiceColumn('rate', e.target.value)} /></th>
+                <th style={{ width: '110px' }}><input aria-label="Invoice column amount" value={columns.find((column) => column.key === 'amount')?.label || 'Amount'} onFocus={() => onSelectInvoiceCell?.({ row: selectedRow ?? 0, column: 'amount' })} onChange={(e) => updateInvoiceColumn('amount', e.target.value)} /></th>
+                {columns.filter((column) => !baseColumns.some((base) => base.key === column.key)).map((column) => (
+                  <th key={column.key} style={{ width: '110px' }}>
+                    <input aria-label={`Invoice column ${column.key}`} value={column.label} onFocus={() => onSelectInvoiceCell?.({ row: selectedRow ?? 0, column: column.key })} onChange={(e) => updateInvoiceColumn(column.key, e.target.value)} />
+                  </th>
+                ))}
                 {proposal.invoiceStyle !== 'standard' && <th style={{ width: '80px' }}>Disc %</th>}
                 <th style={{ width: '40px' }}></th>
               </tr>
             </thead>
             <tbody>
-              {items.map((item) => (
-                <tr key={item.id}>
+              {items.map((item, itemIndex) => (
+                <tr key={item.id} className={selectedRow === itemIndex ? 'invoice-editor-selected-row' : ''} onClick={() => onSelectInvoiceCell?.({ row: itemIndex, column: 'description' })}>
                   <td>
                     <input
                       type="text"
                       value={item.description}
+                      onFocus={() => onSelectInvoiceCell?.({ row: itemIndex, column: 'description' })}
                       onChange={(e) => handleUpdateInvoiceItem(item.id, { description: e.target.value })}
                     />
                   </td>
@@ -249,12 +300,14 @@ export function SectionEditor({
                         type="text"
                         placeholder="e.g. August 2026 UI design"
                         value={item.detail || ''}
+                        onFocus={() => onSelectInvoiceCell?.({ row: itemIndex, column: 'description' })}
                         onChange={(e) => handleUpdateInvoiceItem(item.id, { detail: e.target.value })}
                       />
                     ) : (
                       <input
                         type="text"
                         value={item.hsnSac || ''}
+                        onFocus={() => onSelectInvoiceCell?.({ row: itemIndex, column: 'description' })}
                         onChange={(e) => handleUpdateInvoiceItem(item.id, { hsnSac: e.target.value })}
                       />
                     )}
@@ -263,6 +316,7 @@ export function SectionEditor({
                     <input
                       type="number"
                       value={item.qty}
+                      onFocus={() => onSelectInvoiceCell?.({ row: itemIndex, column: 'qty' })}
                       onChange={(e) => handleUpdateInvoiceItem(item.id, { qty: Number(e.target.value) })}
                     />
                   </td>
@@ -270,9 +324,25 @@ export function SectionEditor({
                     <input
                       type="number"
                       value={item.rate}
+                      onFocus={() => onSelectInvoiceCell?.({ row: itemIndex, column: 'rate' })}
                       onChange={(e) => handleUpdateInvoiceItem(item.id, { rate: Number(e.target.value) })}
                     />
                   </td>
+                  <td>
+                    <input
+                      type="number"
+                      aria-label={`Amount for ${item.description || 'line item'}`}
+                      placeholder="Auto"
+                      value={item.amountOverride ?? ''}
+                      onFocus={() => onSelectInvoiceCell?.({ row: itemIndex, column: 'amount' })}
+                      onChange={(e) => handleUpdateInvoiceItem(item.id, { amountOverride: e.target.value === '' ? undefined : Number(e.target.value) })}
+                    />
+                  </td>
+                  {columns.filter((column) => !baseColumns.some((base) => base.key === column.key)).map((column) => (
+                    <td key={column.key}>
+                      <input type="text" value={item[column.key] || ''} onFocus={() => onSelectInvoiceCell?.({ row: itemIndex, column: column.key })} onChange={(e) => handleUpdateInvoiceItem(item.id, { [column.key]: e.target.value })} />
+                    </td>
+                  ))}
                   {proposal.invoiceStyle !== 'standard' && (
                     <td>
                       <input
@@ -317,7 +387,7 @@ export function SectionEditor({
                 </label>
               </div>
               {(() => {
-                const sub = items.reduce((sum, it) => sum + (Number(it.qty) || 0) * (Number(it.rate) || 0), 0);
+                const sub = items.reduce((sum, it) => sum + (it.amountOverride != null ? (Number(it.amountOverride) || 0) : (Number(it.qty) || 0) * (Number(it.rate) || 0)), 0);
                 const cgPct = typeof proposal.cgstPct === 'number' ? proposal.cgstPct : 9;
                 const sgPct = typeof proposal.sgstPct === 'number' ? proposal.sgstPct : 9;
                 const cg = (sub * cgPct) / 100;
@@ -364,8 +434,9 @@ export function SectionEditor({
           )}
         </div>
 
-        <h3 style={{ marginTop: '24px', fontSize: '16px', color: '#1e1b4b' }}>Payment & Bank Details</h3>
+        <h3 style={{ marginTop: '24px', fontSize: '16px', color: '#1e1b4b' }}>{proposal.invoiceStyle === 'standard' ? 'Payment details' : 'Payment & Bank Details'}</h3>
         <div className="form-grid">
+          {proposal.invoiceStyle !== 'standard' && <>
           <label>
             <span>Bank Name</span>
             <input
@@ -394,6 +465,7 @@ export function SectionEditor({
               onChange={(e) => onUpdateField('upiId', e.target.value)}
             />
           </label>
+          </>}
           <label className="full-width-label" style={{ gridColumn: '1 / -1' }}>
             <span>Invoice Notes & Payment Policy</span>
             <textarea
@@ -402,6 +474,7 @@ export function SectionEditor({
               onChange={(e) => onUpdateField('notes', e.target.value)}
             />
           </label>
+        </div>
         </div>
       </section>
     );

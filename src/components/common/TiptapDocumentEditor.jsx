@@ -1,10 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useEditor, EditorContent } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
-import Table from '@tiptap/extension-table';
-import TableRow from '@tiptap/extension-table-row';
-import TableCell from '@tiptap/extension-table-cell';
-import TableHeader from '@tiptap/extension-table-header';
+import { Table, TableRow, TableCell, TableHeader } from '@tiptap/extension-table';
 
 /**
  * Enhanced, Clean Document Editor powered by Tiptap.
@@ -213,6 +210,15 @@ export function TiptapDocumentEditor({
                   </button>
                   <button
                     type="button"
+                    onClick={() => editor.chain().focus().addRowBefore().run()}
+                    disabled={!editor.can().addRowBefore()}
+                    title="Add Row Before"
+                    className="tiptap-btn tiptap-table-btn"
+                  >
+                    Row ↑
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => editor.chain().focus().deleteRow().run()}
                     disabled={!editor.can().deleteRow()}
                     title="Delete Current Row"
@@ -231,12 +237,48 @@ export function TiptapDocumentEditor({
                   </button>
                   <button
                     type="button"
+                    onClick={() => editor.chain().focus().addColumnBefore().run()}
+                    disabled={!editor.can().addColumnBefore()}
+                    title="Add Column Before"
+                    className="tiptap-btn tiptap-table-btn"
+                  >
+                    Col ←
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => editor.chain().focus().deleteColumn().run()}
                     disabled={!editor.can().deleteColumn()}
                     title="Delete Current Column"
                     className="tiptap-btn tiptap-table-btn text-danger"
                   >
                     - Col
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => editor.chain().focus().mergeOrSplit().run()}
+                    disabled={!editor.can().mergeOrSplit()}
+                    title="Merge or split selected cells"
+                    className="tiptap-btn tiptap-table-btn"
+                  >
+                    Merge / split
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => editor.chain().focus().toggleHeaderRow().run()}
+                    disabled={!editor.can().toggleHeaderRow()}
+                    title="Toggle table header row"
+                    className="tiptap-btn tiptap-table-btn"
+                  >
+                    Header row
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => editor.chain().focus().deleteTable().run()}
+                    disabled={!editor.can().deleteTable()}
+                    title="Delete table"
+                    className="tiptap-btn tiptap-table-btn text-danger"
+                  >
+                    Delete table
                   </button>
                 </>
               )}

@@ -46,14 +46,18 @@ export function calculateCommercialTotals(items = [], taxRate = 0) {
   return { subtotal, taxAmount, grandTotal };
 }
 
+export function getInvoiceItemAmount(item = {}) {
+  const override = Number(item.amountOverride);
+  if (Number.isFinite(override) && item.amountOverride !== '' && item.amountOverride !== null && item.amountOverride !== undefined) return override;
+  return (Number(item.qty) || 0) * (Number(item.rate || item.unitPrice) || 0);
+}
+
 export function calculateInvoiceTotals(items = [], cgstPct = 9, sgstPct = 9) {
   let rawSubtotal = 0;
   let totalDiscount = 0;
 
   (items || []).forEach((item) => {
-    const qty = Number(item.qty) || 0;
-    const rate = Number(item.rate) || 0;
-    const lineGross = qty * rate;
+    const lineGross = getInvoiceItemAmount(item);
     rawSubtotal += lineGross;
 
     if (item.discountAmount) {
@@ -186,20 +190,17 @@ export function invoiceToHtml(doc, forWord = false) {
   const style = doc.invoiceStyle === 'standard' ? 'standard' : 'compact';
   const currencySymbol = doc.currency === 'USD' ? '$' : '₹';
   const items = doc.invoiceItems || [];
-  const { netSubtotal, totalDiscount, cgstAmount, sgstAmount, totalDue } = calculateInvoiceTotals(items, doc.cgstPct, doc.sgstPct);
+  const cgstPct = typeof doc.cgstPct === 'number' ? doc.cgstPct : 9;
+  const sgstPct = typeof doc.sgstPct === 'number' ? doc.sgstPct : 9;
+  const { netSubtotal, totalDiscount, cgstAmount, sgstAmount, totalDue } = calculateInvoiceTotals(items, cgstPct, sgstPct);
 
   if (style === 'standard') {
-    const subtotal = items.reduce(
-      (total, item) => total + (Number(item.qty) || 0) * (Number(item.rate) || 0),
-      0
-    );
+    const subtotal = netSubtotal;
     const curr = doc.currency || 'INR';
     const currSymbol = curr === 'USD' ? '$' : '₹';
-    const cgstPct = typeof doc.cgstPct === 'number' ? doc.cgstPct : 9;
-    const sgstPct = typeof doc.sgstPct === 'number' ? doc.sgstPct : 9;
-    const cgst = (subtotal * cgstPct) / 100;
-    const sgst = (subtotal * sgstPct) / 100;
-    const total = subtotal + cgst + sgst;
+    const cgst = cgstAmount;
+    const sgst = sgstAmount;
+    const total = totalDue;
 
     const companyAddressLines = (doc.companyAddress || doc.companyMeta || 'Techno Enclave Madhapur, Hyderabad, Telangana 500081').split('\n');
     const clientAddressLines = (doc.clientAddress || '22 Harbour Line Road\nBandra East, Mumbai 400051\nIndia').split('\n');
@@ -219,7 +220,7 @@ export function invoiceToHtml(doc, forWord = false) {
     const rowsHtml = items.map((item, index) => {
       const qty = Number(item.qty) || 0;
       const rate = Number(item.rate) || 0;
-      const amount = qty * rate;
+      const amount = getInvoiceItemAmount(item);
 
       return `
         <tr>

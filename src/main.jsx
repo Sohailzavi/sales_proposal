@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import './styles.css';
 
@@ -163,6 +163,9 @@ function App() {
   const [previewMode, setPreviewMode] = useState(false);
   const [officialMode, setOfficialMode] = useState(true);
   const [activeDocumentFormat, setActiveDocumentFormat] = useState('all');
+  const [invoiceSelection, setInvoiceSelection] = useState({ row: null, column: 'description' });
+  const invoiceHistory = useRef({ undo: [], redo: [], lastEdit: 0, field: null, documentId: null });
+  const [, setHistoryTick] = useState(0);
 
   const login = () => {
     sessionStorage.setItem(AUTH_STORAGE_KEY, 'authenticated');
@@ -201,10 +204,58 @@ function App() {
   );
 
   const updateActiveProposal = (updater) => {
-    setProposals((prevList) =>
-      prevList.map((p) => (p.id === activeProposalId ? updater(p) : p))
-    );
+    setProposals((prevList) => prevList.map((p) => {
+      if (p.id !== activeProposalId) return p;
+      const next = updater(p);
+      if (next === p) return p;
+      const history = invoiceHistory.current;
+      const now = Date.now();
+      if (history.documentId !== p.id) {
+        history.undo = [];
+        history.redo = [];
+      }
+      const currentField = document.activeElement?.getAttribute('aria-label');
+      const group = Boolean(currentField) && history.documentId === p.id && history.field === currentField && now - history.lastEdit < 650;
+      if (!group) history.undo.push(structuredClone(p));
+      if (history.undo.length > 100) history.undo.shift();
+      history.redo = [];
+      history.lastEdit = now;
+      history.field = currentField;
+      history.documentId = p.id;
+      return next;
+    }));
   };
+
+  const navigateInvoiceHistory = (direction) => {
+    const history = invoiceHistory.current;
+    const from = direction === 'undo' ? history.undo : history.redo;
+    const to = direction === 'undo' ? history.redo : history.undo;
+    if (!from.length || history.documentId !== activeProposalId) return;
+    const snapshot = from.pop();
+    to.push(structuredClone(activeProposal));
+    history.lastEdit = 0;
+    setProposals((list) => list.map((item) => item.id === activeProposalId ? snapshot : item));
+    setHistoryTick((tick) => tick + 1);
+  };
+
+  useEffect(() => {
+    if (previewMode || officialMode) return;
+    const onKeyDown = (event) => {
+      if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
+      const tag = document.activeElement?.tagName?.toLowerCase();
+      const isProse = document.activeElement?.classList?.contains('ProseMirror');
+      if (tag === 'input' || tag === 'textarea' || isProse) return;
+      if (event.key.toLowerCase() === 'z') {
+        event.preventDefault();
+        navigateInvoiceHistory(event.shiftKey ? 'redo' : 'undo');
+      } else if (event.key.toLowerCase() === 'y') {
+        event.preventDefault();
+        navigateInvoiceHistory('redo');
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [previewMode, officialMode, activeProposal, activeProposalId]);
 
   const updateField = (field, value) => {
     updateActiveProposal((p) => ({ ...p, [field]: value }));
@@ -683,6 +734,12 @@ function App() {
           onSelectProposal={setActiveProposalId}
           onBack={handleGoBack}
           onDeleteProposal={handleDeleteProposal}
+          previewMode={previewMode}
+          onUndo={() => navigateInvoiceHistory('undo')}
+          onRedo={() => navigateInvoiceHistory('redo')}
+          canUndo={invoiceHistory.current.documentId === activeProposalId && invoiceHistory.current.undo.length > 0}
+          canRedo={invoiceHistory.current.documentId === activeProposalId && invoiceHistory.current.redo.length > 0}
+          onUpdateActiveProposal={updateActiveProposal}
         />
       )}
 
@@ -731,7 +788,7 @@ function App() {
           <>
 
 
-            {!previewMode && !isInvoice && !isDiscovery && (
+            {!previewMode && (
               <SectionEditor
                 proposal={activeProposal}
                 selectedSection={selectedSection}
@@ -741,13 +798,21 @@ function App() {
                 onDuplicateSection={duplicateSection}
                 onDeleteSection={deleteSection}
                 onUpdateCommercials={updateCommercials}
+                invoiceSelection={invoiceSelection}
+                onSelectInvoiceCell={setInvoiceSelection}
+                onUndoInvoice={() => navigateInvoiceHistory('undo')}
+                onRedoInvoice={() => navigateInvoiceHistory('redo')}
+                canUndoInvoice={invoiceHistory.current.documentId === activeProposalId && invoiceHistory.current.undo.length > 0}
+                canRedoInvoice={invoiceHistory.current.documentId === activeProposalId && invoiceHistory.current.redo.length > 0}
               />
             )}
 
             <ProposalPreview
               proposal={activeProposal}
-              onUpdateField={updateField}
-              onUpdateProposal={updateActiveProposal}
+              onUpdateField={previewMode ? undefined : updateField}
+              onUpdateProposal={previewMode ? undefined : updateActiveProposal}
+              onSelectInvoiceCell={previewMode ? undefined : setInvoiceSelection}
+              invoiceSelection={previewMode ? undefined : invoiceSelection}
             />
           </>
         )}
