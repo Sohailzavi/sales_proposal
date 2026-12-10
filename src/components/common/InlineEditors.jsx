@@ -151,14 +151,29 @@ export function InlineNumberCell({
   const [tempVal, setTempVal] = React.useState(value);
 
   React.useEffect(() => {
-    setTempVal(value);
-  }, [value]);
+    if (!isEditing) {
+      setTempVal(value);
+    }
+  }, [value, isEditing]);
+
+  const handleInputChange = (e) => {
+    const raw = e.target.value;
+    setTempVal(raw);
+    if (raw !== '') {
+      const parsed = Number(raw);
+      if (Number.isFinite(parsed) && parsed !== value) {
+        onChange(parsed);
+      }
+    }
+  };
 
   const commit = () => {
     setIsEditing(false);
     const parsed = Number(tempVal);
-    if (!isNaN(parsed) && parsed !== value) {
-      onChange(parsed);
+    if (tempVal !== '' && Number.isFinite(parsed)) {
+      if (parsed !== value) {
+        onChange(parsed);
+      }
     } else {
       setTempVal(value);
     }
@@ -181,7 +196,7 @@ export function InlineNumberCell({
         value={tempVal}
         min={min}
         step={step}
-        onChange={(e) => setTempVal(e.target.value)}
+        onChange={handleInputChange}
         onBlur={commit}
         onKeyDown={handleKeyDown}
         className={`inline-number-input ${className}`}

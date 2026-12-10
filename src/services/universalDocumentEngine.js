@@ -15,7 +15,8 @@ export function calculateInvoiceTotals(items = [], cgstPct = 9, sgstPct = 9) {
   for (const item of items) {
     const qty = Number(item.qty) || 0;
     const rate = Number(item.rate || item.unitPrice) || 0;
-    rawSubtotal += qty * rate;
+    const override = Number(item.amountOverride);
+    rawSubtotal += Number.isFinite(override) && item.amountOverride !== '' && item.amountOverride !== null && item.amountOverride !== undefined ? override : qty * rate;
   }
   const netSubtotal = Math.max(0, rawSubtotal - totalDiscount);
   const cgst = Number(cgstPct) || 0;
@@ -61,7 +62,10 @@ export function generateUniversalDocumentHtml(proposal) {
   );
 
   const subtotal = items.reduce(
-    (total, item) => total + (Number(item.qty) || 0) * (Number(item.rate) || 0),
+    (total, item) => {
+      const override = Number(item.amountOverride);
+      return total + (Number.isFinite(override) && item.amountOverride !== '' && item.amountOverride !== null && item.amountOverride !== undefined ? override : (Number(item.qty) || 0) * (Number(item.rate) || 0));
+    },
     0
   );
   const cgstPct = typeof proposal.cgstPct === 'number' ? proposal.cgstPct : 9;
@@ -76,7 +80,8 @@ export function generateUniversalDocumentHtml(proposal) {
   const rowsHtml = items.map((item, index) => {
     const qty = Number(item.qty) || 0;
     const rate = Number(item.rate) || 0;
-    const amount = qty * rate;
+    const override = Number(item.amountOverride);
+    const amount = Number.isFinite(override) && item.amountOverride !== '' && item.amountOverride !== null && item.amountOverride !== undefined ? override : qty * rate;
 
     return `
       <tr class="doc-item-row">

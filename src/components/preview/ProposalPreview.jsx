@@ -1,8 +1,15 @@
-import React from 'react';
-import { calculateCommercialTotals, calculateInvoiceTotals, paginateProposal, formatPortalsText } from '../../services/exportService.js';
+import React, { useEffect, useState } from 'react';
+import { calculateCommercialTotals, calculateInvoiceTotals, getInvoiceItemAmount, paginateProposal, formatPortalsText } from '../../services/exportService.js';
 import { SAMPLE_LETTERHEAD_BASE64 } from '../../data/letterheadBase64.js';
 import { DEFAULT_COMMERCIAL_SCOPES } from '../../data/defaults.js';
 import { InlineRichText, InlineNumberCell } from '../common/InlineEditors.jsx';
+const DEFAULT_INVOICE_COLUMNS = [
+  { key: 'number', label: 'S. No.' },
+  { key: 'description', label: 'Description' },
+  { key: 'qty', label: 'Qty' },
+  { key: 'rate', label: 'Rate' },
+  { key: 'amount', label: 'Amount' }
+];
 
 function sanitizeProposalData(data) {
   if (typeof data === 'string') {
@@ -27,17 +34,426 @@ function stripHtml(val = '') {
   return String(val).replace(/<[^>]*>/g, '').trim();
 }
 
-export function ProposalPreview({ proposal: rawProposal, onUpdateField, onUpdateProposal }) {
+function EditableInvoiceLabel({ value, fallback, field, onUpdateField, className = '' }) {
+  const text = value || fallback;
+  return onUpdateField ? (
+    <InlineRichText value={text} onChange={(next) => onUpdateField(field, stripHtml(next))} className={`invoice-editable-label ${className}`} singleLine={true} />
+  ) : text;
+}
+
+function EditableText({ value, fallback = '', onChange, className = '', singleLine = false, placeholder, style, as: Tag = 'span' }) {
+  const display = value !== undefined && value !== null && value !== '' ? value : fallback;
+  if (onChange) {
+    return (
+      <InlineRichText
+        value={display}
+        onChange={(val) => onChange(singleLine ? stripHtml(val) : val)}
+        className={className}
+        singleLine={singleLine}
+        placeholder={placeholder}
+        style={style}
+      />
+    );
+  }
+  return <Tag className={className} style={style}>{stripHtml(display)}</Tag>;
+}
+
+function chunkArray(items = [], firstSize = 4, nextSize = 6) {
+  if (!items || items.length <= firstSize) {
+    return [{ startIndex: 0, items: items || [], isFirst: true, isLast: true }];
+  }
+  const pages = [{ startIndex: 0, items: items.slice(0, firstSize), isFirst: true, isLast: false }];
+  let offset = firstSize;
+  while (offset < items.length) {
+    const chunk = items.slice(offset, offset + nextSize);
+    const nextOffset = offset + chunk.length;
+    pages.push({
+      startIndex: offset,
+      items: chunk,
+      isFirst: false,
+      isLast: nextOffset >= items.length
+    });
+    offset = nextOffset;
+  }
+  return pages;
+}
+
+function EditableCoverPage({
+  proposal,
+  onUpdateField,
+  pageNumber = 1,
+  totalPages = 2,
+  paperClass = 'discovery-cover-paper',
+  defaultTitle,
+  defaultRef,
+  dateField = 'date',
+  showBadge = false,
+  defaultBadge = '',
+  showProposalMeta = false,
+  showFooterBrand = true,
+  preparedForHeading = 'PREPARED FOR'
+}) {
+  const dateVal = (dateField !== 'date' && proposal[dateField]) ? proposal[dateField] : (proposal.date || '');
+  return (
+    <div className="preview-page-card">
+      <div className="preview-page-card-header">
+        <span>Page {pageNumber} of {totalPages} · Cover Page</span>
+      </div>
+      <section className={paperClass}>
+        <img
+          src={SAMPLE_LETTERHEAD_BASE64}
+          className="letterhead-bg-img"
+          alt="Letterhead Background"
+        />
+        <div className="letterhead-content-wrap">
+          <div className="cover-card-inner">
+            <div className="discovery-cover-main">
+              {showBadge && (
+                <div className="discovery-badge-pill">
+                  <EditableText
+                    value={proposal.badge}
+                    fallback={defaultBadge}
+                    onChange={onUpdateField ? (val) => onUpdateField('badge', val) : undefined}
+                    singleLine={true}
+                  />
+                </div>
+              )}
+              <EditableText
+                as="h1"
+                value={proposal.proposalTitle}
+                fallback={defaultTitle}
+                onChange={onUpdateField ? (val) => onUpdateField('proposalTitle', val) : undefined}
+                className="discovery-main-title"
+                singleLine={true}
+              />
+              <EditableText
+                as="div"
+                value={proposal.subtitle}
+                fallback="ibunify CRM by iGLOBUS Corporate Consulting"
+                onChange={onUpdateField ? (val) => onUpdateField('subtitle', val) : undefined}
+                className="discovery-main-subtitle"
+                singleLine={true}
+              />
+              <EditableText
+                as="p"
+                value={proposal.description || proposal.descriptionText}
+                fallback="Official enterprise documentation for platform deployment, legal governance, and operational handover."
+                onChange={onUpdateField ? (val) => onUpdateField('description', val) : undefined}
+                className="discovery-main-description"
+              />
+            </div>
+
+            <div className="discovery-cover-bottom-meta">
+              <div className="discovery-meta-col">
+                <div className="discovery-meta-heading">{preparedForHeading}</div>
+                <EditableText
+                  as="div"
+                  value={proposal.preparedFor}
+                  fallback="[Client Company Name]"
+                  onChange={onUpdateField ? (val) => onUpdateField('preparedFor', val) : undefined}
+                  className="discovery-meta-value-bold"
+                  singleLine={true}
+                />
+                <EditableText
+                  as="div"
+                  value={proposal.clientAttention}
+                  fallback="Attn: Project Sponsor / Sales Leadership"
+                  onChange={onUpdateField ? (val) => onUpdateField('clientAttention', val) : undefined}
+                  className="discovery-meta-sub"
+                  singleLine={true}
+                />
+                {showProposalMeta && (
+                  <div className="discovery-meta-sub">
+                    Engagement:{' '}
+                    <EditableText
+                      value={proposal.engagement}
+                      fallback="ibunify CRM & Automation Platform Deployment"
+                      onChange={onUpdateField ? (val) => onUpdateField('engagement', val) : undefined}
+                      singleLine={true}
+                      style={{ display: 'inline-block' }}
+                    />
+                  </div>
+                )}
+                <div className="discovery-meta-sub">
+                  {showProposalMeta ? 'Proposal Ref: ' : 'Document Ref: '}
+                  <EditableText
+                    value={proposal.proposalNumber}
+                    fallback={defaultRef}
+                    onChange={onUpdateField ? (val) => onUpdateField('proposalNumber', val) : undefined}
+                    singleLine={true}
+                    style={{ display: 'inline-block' }}
+                  />
+                </div>
+                {showProposalMeta && proposal.documentType === 'commercial_proposal' ? (
+                  <div className="discovery-meta-sub">
+                    SOW Ref:{' '}
+                    <EditableText
+                      value={proposal.sowNumber}
+                      fallback="IGC-ibunify-SOW-2026"
+                      onChange={onUpdateField ? (val) => onUpdateField('sowNumber', val) : undefined}
+                      singleLine={true}
+                      style={{ display: 'inline-block' }}
+                    />
+                  </div>
+                ) : (
+                  <div className="discovery-meta-sub">
+                    Date:{' '}
+                    <EditableText
+                      value={dateVal}
+                      fallback={onUpdateField ? '' : '______________________'}
+                      placeholder="[Enter Date]"
+                      onChange={onUpdateField ? (val) => onUpdateField(dateField, val) : undefined}
+                      singleLine={true}
+                      style={{ display: 'inline-block' }}
+                    />
+                  </div>
+                )}
+              </div>
+
+              <div className="discovery-meta-col">
+                <div className="discovery-meta-heading">SERVICE PROVIDER</div>
+                <EditableText
+                  as="div"
+                  value={proposal.company || proposal.preparedBy}
+                  fallback="ibunify (iGLOBUS Corporate Consulting)"
+                  onChange={onUpdateField ? (val) => onUpdateField('company', val) : undefined}
+                  className="discovery-meta-value-bold"
+                  singleLine={true}
+                />
+                <EditableText
+                  as="div"
+                  value={proposal.companyAddress}
+                  fallback="Office: Madhapur, Opp. Raheja Mindspace, Hyderabad"
+                  onChange={onUpdateField ? (val) => onUpdateField('companyAddress', val) : undefined}
+                  className="discovery-meta-sub"
+                  singleLine={true}
+                />
+                <div className="discovery-meta-sub">
+                  <EditableText
+                    value={proposal.portals || formatPortalsText(proposal.portals)}
+                    fallback="Portals: www.ibunify.com | www.iglobuscc.com"
+                    onChange={onUpdateField ? (val) => onUpdateField('portals', val) : undefined}
+                    singleLine={true}
+                  />
+                </div>
+                <EditableText
+                  as="div"
+                  value={proposal.contacts}
+                  fallback="Product Owner: Pavan Chandra Duddilla"
+                  onChange={onUpdateField ? (val) => onUpdateField('contacts', val) : undefined}
+                  className="discovery-meta-sub"
+                  singleLine={true}
+                />
+                <EditableText
+                  as="div"
+                  value={proposal.productLead}
+                  fallback="Product Lead: Ramya | Sohail"
+                  onChange={onUpdateField ? (val) => onUpdateField('productLead', val) : undefined}
+                  className="discovery-meta-sub"
+                  singleLine={true}
+                />
+              </div>
+            </div>
+
+            {showFooterBrand && (
+              <div className="discovery-cover-footer-brand">
+                <span>ibunify</span>
+                <small>CRM BY IGLOBUS</small>
+              </div>
+            )}
+          </div>
+        </div>
+      </section>
+    </div>
+  );
+}
+
+function EditableSignoffGrid({
+  proposal,
+  onUpdateField,
+  clientNameField = 'clientSignatoryName',
+  clientTitleField = 'clientSignatoryTitle',
+  clientDateField = 'clientSignDate',
+  providerNameField = 'providerSignatoryName',
+  providerTitleField = 'providerSignatoryTitle',
+  providerDateField = 'providerSignDate',
+  compact = false
+}) {
+  const clientName = proposal[clientNameField] || proposal.clientSignatoryName || '';
+  const clientTitle = proposal[clientTitleField] || proposal.clientSignatoryTitle || '';
+  const clientDate = proposal[clientDateField] || proposal.clientSignDate || proposal.date || '';
+  const providerName = proposal[providerNameField] || proposal.leadSignatoryName || proposal.providerSignatoryName || 'Pavan Chandra Duddilla';
+  const providerTitle = proposal[providerTitleField] || proposal.leadSignatoryTitle || proposal.providerSignatoryTitle || 'Director';
+  const providerDate = proposal[providerDateField] || proposal.leadSignDate || proposal.providerSignDate || proposal.date || '';
+
+  return (
+    <div style={{ display: 'flex', gap: compact ? '10px' : '16px', width: '100%', boxSizing: 'border-box', marginTop: compact ? '4px' : '10px' }}>
+      <div style={{ flex: 1, background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: '8px', padding: compact ? '7px 11px' : '12px 16px', boxSizing: 'border-box' }}>
+        <div style={{ fontWeight: '700', color: '#0f2b6e', fontSize: '12px', marginBottom: '2px' }}>
+          <EditableText
+            value={proposal.clientSignatoryHeader || proposal.clientSignatory}
+            fallback={`ACCEPTED FOR: [${proposal.preparedFor || 'CLIENT ENTERPRISE'}]`}
+            onChange={onUpdateField ? (val) => onUpdateField('clientSignatoryHeader', val) : undefined}
+            singleLine={true}
+          />
+        </div>
+        <div style={{ fontSize: '10.5px', color: '#64748b', marginBottom: compact ? '2px' : '4px' }}>
+          <EditableText
+            value={proposal.clientSignatorySub}
+            fallback="Authorized Signatory"
+            onChange={onUpdateField ? (val) => onUpdateField('clientSignatorySub', val) : undefined}
+            singleLine={true}
+          />
+        </div>
+        <div style={{ height: compact ? '18px' : '38px' }}></div>
+        <div style={{ borderBottom: '1px dashed #cbd5e1', marginBottom: compact ? '4px' : '8px' }}></div>
+        <div className="sign-line" style={{ marginTop: '3px', fontSize: '11.5px', color: '#1e293b' }}>
+          Name:{' '}
+          <EditableText
+            value={clientName}
+            fallback={onUpdateField ? '' : '___________________________'}
+            placeholder="___________________________"
+            onChange={onUpdateField ? (val) => onUpdateField(clientNameField, val) : undefined}
+            singleLine={true}
+            style={{ display: 'inline-block' }}
+          />
+        </div>
+        <div className="sign-line" style={{ marginTop: '3px', fontSize: '11.5px', color: '#1e293b' }}>
+          Title:{' '}
+          <EditableText
+            value={clientTitle}
+            fallback={onUpdateField ? '' : '____________________________'}
+            placeholder="____________________________"
+            onChange={onUpdateField ? (val) => onUpdateField(clientTitleField, val) : undefined}
+            singleLine={true}
+            style={{ display: 'inline-block' }}
+          />
+        </div>
+        <div className="sign-date" style={{ marginTop: '3px', fontSize: '11px', color: '#1e293b' }}>
+          Date:{' '}
+          <EditableText
+            value={clientDate}
+            fallback={onUpdateField ? '' : '____________________________'}
+            placeholder="____________________________"
+            onChange={onUpdateField ? (val) => onUpdateField(clientDateField, val) : undefined}
+            singleLine={true}
+            style={{ display: 'inline-block' }}
+          />
+        </div>
+      </div>
+
+      <div style={{ flex: 1, background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: '8px', padding: compact ? '7px 11px' : '12px 16px', boxSizing: 'border-box' }}>
+        <div style={{ fontWeight: '700', color: '#0f2b6e', fontSize: '12px', marginBottom: '2px' }}>
+          <EditableText
+            value={proposal.providerSignatoryHeader || proposal.leadSignatory}
+            fallback="ACCEPTED FOR: ibunify (iGLOBUS)"
+            onChange={onUpdateField ? (val) => onUpdateField('providerSignatoryHeader', val) : undefined}
+            singleLine={true}
+          />
+        </div>
+        <div style={{ fontSize: '10.5px', color: '#64748b', marginBottom: compact ? '2px' : '4px' }}>
+          <EditableText
+            value={proposal.providerSignatorySub}
+            fallback="Authorized Signatory"
+            onChange={onUpdateField ? (val) => onUpdateField('providerSignatorySub', val) : undefined}
+            singleLine={true}
+          />
+        </div>
+        <div style={{ height: compact ? '18px' : '38px' }}></div>
+        <div style={{ borderBottom: '1px dashed #cbd5e1', marginBottom: compact ? '4px' : '8px' }}></div>
+        <div className="sign-line" style={{ marginTop: '3px', fontSize: '11.5px', color: '#1e293b' }}>
+          Name:{' '}
+          <EditableText
+            value={providerName}
+            fallback="Pavan Chandra Duddilla"
+            onChange={onUpdateField ? (val) => onUpdateField(providerNameField, val) : undefined}
+            singleLine={true}
+            style={{ display: 'inline-block' }}
+          />
+        </div>
+        <div className="sign-line" style={{ marginTop: '3px', fontSize: '11.5px', color: '#1e293b' }}>
+          Title:{' '}
+          <EditableText
+            value={providerTitle}
+            fallback="Director"
+            onChange={onUpdateField ? (val) => onUpdateField(providerTitleField, val) : undefined}
+            singleLine={true}
+            style={{ display: 'inline-block' }}
+          />
+        </div>
+        <div className="sign-date" style={{ marginTop: '3px', fontSize: '11px', color: '#1e293b' }}>
+          Date:{' '}
+          <EditableText
+            value={providerDate}
+            fallback={onUpdateField ? '' : '____________________________'}
+            placeholder="____________________________"
+            onChange={onUpdateField ? (val) => onUpdateField(providerDateField, val) : undefined}
+            singleLine={true}
+            style={{ display: 'inline-block' }}
+          />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function ProposalPreview({ proposal: rawProposal, onUpdateField, onUpdateProposal, onSelectInvoiceCell, invoiceSelection }) {
   const proposal = sanitizeProposalData(rawProposal) || {};
   const currencySymbol = proposal.currency === 'USD' ? '$' : '₹';
   const isInvoice = proposal.documentType === 'invoice';
+  const [invoicePageSizes, setInvoicePageSizes] = useState(null);
+  const invoiceItemCount = proposal.invoiceItems?.length || 0;
+  const focusInvoiceCell = (event, row, column) => {
+    onSelectInvoiceCell?.({ row, column });
+    const editor = event.currentTarget.querySelector('.ProseMirror, input, textarea, .inline-number-display');
+    if (!editor) return;
+    if (editor.classList.contains('inline-number-display')) editor.click();
+    else editor.focus();
+  };
+
+  useEffect(() => {
+    if (!isInvoice || proposal.invoiceStyle !== 'standard') return;
+    const frame = requestAnimationFrame(() => {
+    const pageElements = [...document.querySelectorAll('.invoice-pages-container .standard-invoice-paper')];
+    if (!pageElements.length) return;
+    const currentSizes = invoicePageSizes && invoicePageSizes.reduce((sum, size) => sum + size, 0) === invoiceItemCount
+      ? invoicePageSizes : [invoiceItemCount];
+    if (!invoicePageSizes || currentSizes !== invoicePageSizes) {
+      setInvoicePageSizes(currentSizes);
+      return;
+    }
+    const overflowIndex = pageElements.findIndex((page) => {
+      const body = page.querySelector('.letterhead-content-wrap');
+      const content = page.querySelector('.std-inv-items-section');
+      if (!body || !content) return false;
+      const safeBottom = page.getBoundingClientRect().bottom - 160;
+      return content.getBoundingClientRect().bottom > safeBottom + 1 || body.scrollHeight > body.clientHeight + 1;
+    });
+    if (overflowIndex < 0) return;
+    const next = [...currentSizes];
+    if (next[overflowIndex] > 0) {
+      next[overflowIndex] -= 1;
+      next[overflowIndex + 1] = (next[overflowIndex + 1] || 0) + 1;
+      setInvoicePageSizes(next);
+    } else if (overflowIndex === next.length - 1 && next.length < invoiceItemCount + 2) {
+      // A full first page can leave totals and payment details on a page alone.
+      next.push(0);
+      setInvoicePageSizes(next);
+    }
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [isInvoice, proposal.invoiceStyle, invoicePageSizes, invoiceItemCount, proposal.invoiceItems, proposal.notes, proposal.clientAddress, proposal.companyAddress, proposal.invoiceColumns]);
 
   const updateItem = (itemIndex, field, value) => {
     if (!onUpdateProposal) return;
     onUpdateProposal((prev) => {
       const currentItems = [...(prev.invoiceItems || [])];
       if (!currentItems[itemIndex]) return prev;
-      currentItems[itemIndex] = { ...currentItems[itemIndex], [field]: value };
+      const updatedItem = { ...currentItems[itemIndex], [field]: value };
+      if (field === 'qty' || field === 'rate' || field === 'unitPrice') {
+        updatedItem.amountOverride = null;
+      }
+      currentItems[itemIndex] = updatedItem;
       return { ...prev, invoiceItems: currentItems };
     });
   };
@@ -68,13 +484,12 @@ export function ProposalPreview({ proposal: rawProposal, onUpdateField, onUpdate
   if (isInvoice) {
     const style = proposal.invoiceStyle === 'standard' ? 'standard' : 'compact';
     const items = proposal.invoiceItems || [];
-    const { netSubtotal, totalDiscount, cgstAmount, sgstAmount, totalDue } = calculateInvoiceTotals(items, proposal.cgstPct, proposal.sgstPct);
+    const cgstPct = typeof proposal.cgstPct === 'number' ? proposal.cgstPct : 9;
+    const sgstPct = typeof proposal.sgstPct === 'number' ? proposal.sgstPct : 9;
+    const { netSubtotal, totalDiscount, cgstAmount, sgstAmount, totalDue } = calculateInvoiceTotals(items, cgstPct, sgstPct);
 
     if (style === 'standard') {
-      const subtotal = items.reduce(
-        (total, item) => total + (Number(item.qty) || 0) * (Number(item.rate) || 0),
-        0
-      );
+      const subtotal = netSubtotal;
       const curr = proposal.currency === 'USD' ? 'INR' : (proposal.currency || 'INR');
       const formatMoney = (amount) => {
         try {
@@ -88,49 +503,25 @@ export function ProposalPreview({ proposal: rawProposal, onUpdateField, onUpdate
         }
       };
 
-      const cgstPct = typeof proposal.cgstPct === 'number' ? proposal.cgstPct : 9;
-      const sgstPct = typeof proposal.sgstPct === 'number' ? proposal.sgstPct : 9;
-      const cgst = (subtotal * cgstPct) / 100;
-      const sgst = (subtotal * sgstPct) / 100;
-      const total = subtotal + cgst + sgst;
+      const cgst = cgstAmount;
+      const sgst = sgstAmount;
+      const total = totalDue;
 
       const companyAddressLines = (proposal.companyAddress || proposal.companyMeta || 'Techno Enclave Madhapur, Hyderabad, Telangana 500081').split('\n');
       const clientAddressLines = (proposal.clientAddress || '22 Harbour Line Road\nBandra East, Mumbai 400051\nIndia').split('\n');
+      const columns = proposal.invoiceColumns || DEFAULT_INVOICE_COLUMNS;
+      const updateColumnLabel = (key, label) => onUpdateProposal?.((prev) => ({
+        ...prev,
+        invoiceColumns: (prev.invoiceColumns || DEFAULT_INVOICE_COLUMNS).map((column) => column.key === key ? { ...column, label } : column)
+      }));
 
-      // Strict safe pagination for standard invoice:
-      // Page 1 has top letterhead, invoice metadata and full client bill-to block -> exactly 3 items.
-      // Subsequent pages: exactly 3 items when on the final page (to leave plenty of space for Totals + Payment details),
-      // or 4 items if there are further pages.
-      const PAGE_1_ITEMS = 3;
-      const invoicePages = [];
-
-      if (items.length <= PAGE_1_ITEMS) {
-        invoicePages.push({ pageNum: 1, items: items, hasTotals: true, startIndex: 0 });
-      } else {
-        invoicePages.push({ pageNum: 1, items: items.slice(0, PAGE_1_ITEMS), hasTotals: false, startIndex: 0 });
-        let remaining = items.slice(PAGE_1_ITEMS);
-        let currPage = 2;
-        let cumulativeIndex = PAGE_1_ITEMS;
-
-        while (remaining.length > 0) {
-          // If 3 or fewer items remain, put them on this page along with the Totals box!
-          // If more than 3 remain, take 3 items so the next page has room for the rest + Totals.
-          const isFinal = remaining.length <= 3;
-          const sliceCount = isFinal ? remaining.length : 3;
-          const pageSlice = remaining.slice(0, sliceCount);
-
-          invoicePages.push({
-            pageNum: currPage,
-            items: pageSlice,
-            hasTotals: isFinal,
-            startIndex: cumulativeIndex
-          });
-
-          cumulativeIndex += pageSlice.length;
-          remaining = remaining.slice(sliceCount);
-          currPage++;
-        }
-      }
+      const sizes = invoicePageSizes?.reduce((sum, size) => sum + size, 0) === items.length ? invoicePageSizes : [items.length];
+      let offset = 0;
+      const invoicePages = sizes.map((size, index) => {
+        const page = { pageNum: index + 1, items: items.slice(offset, offset + size), hasTotals: index === sizes.length - 1, startIndex: offset };
+        offset += size;
+        return page;
+      });
 
       return (
         <div className="proposal-pages-container invoice-pages-container">
@@ -140,7 +531,7 @@ export function ProposalPreview({ proposal: rawProposal, onUpdateField, onUpdate
             const startIndex = page.startIndex ?? 0;
 
             return (
-              <section key={page.pageNum} className="invoice-paper standard-invoice-paper" style={{ position: 'relative', marginBottom: '32px' }}>
+              <section key={page.pageNum} className="invoice-paper standard-invoice-paper">
                 <img
                   src={SAMPLE_LETTERHEAD_BASE64}
                   className="letterhead-bg-img"
@@ -165,7 +556,7 @@ export function ProposalPreview({ proposal: rawProposal, onUpdateField, onUpdate
                             <h1 className="std-inv-title">{proposal.proposalTitle || 'Invoice'}</h1>
                           )}
                           <dl className="std-inv-meta-grid">
-                            <dt>Invoice no.</dt>
+                            <dt><EditableInvoiceLabel value={proposal.invoiceNumberLabel} fallback="Invoice no." field="invoiceNumberLabel" onUpdateField={onUpdateField} /></dt>
                             <dd>
                               {onUpdateField ? (
                                 <InlineRichText
@@ -177,7 +568,7 @@ export function ProposalPreview({ proposal: rawProposal, onUpdateField, onUpdate
                                 proposal.proposalNumber || 'INV-2026-0148'
                               )}
                             </dd>
-                            <dt>Issued</dt>
+                            <dt><EditableInvoiceLabel value={proposal.issuedLabel} fallback="Issued" field="issuedLabel" onUpdateField={onUpdateField} /></dt>
                             <dd>
                               {onUpdateField ? (
                                 <InlineRichText
@@ -189,7 +580,7 @@ export function ProposalPreview({ proposal: rawProposal, onUpdateField, onUpdate
                                 proposal.date || 'Sep 10, 2026'
                               )}
                             </dd>
-                            <dt>Due</dt>
+                            <dt><EditableInvoiceLabel value={proposal.dueLabel} fallback="Due" field="dueLabel" onUpdateField={onUpdateField} /></dt>
                             <dd>
                               {onUpdateField ? (
                                 <InlineRichText
@@ -201,7 +592,7 @@ export function ProposalPreview({ proposal: rawProposal, onUpdateField, onUpdate
                                 proposal.validUntil || 'Oct 10, 2026'
                               )}
                             </dd>
-                            <dt>Terms</dt>
+                            <dt><EditableInvoiceLabel value={proposal.termsLabel} fallback="Terms" field="termsLabel" onUpdateField={onUpdateField} /></dt>
                             <dd>
                               {onUpdateField ? (
                                 <InlineRichText
@@ -255,9 +646,7 @@ export function ProposalPreview({ proposal: rawProposal, onUpdateField, onUpdate
                       </header>
 
                       <section className="std-inv-billto-section" aria-labelledby="std-bill-to">
-                        <h2 id="std-bill-to" className="std-inv-section-label">
-                          Bill to
-                        </h2>
+                        <h2 id="std-bill-to" className="std-inv-section-label"><EditableInvoiceLabel value={proposal.billToLabel} fallback="Bill to" field="billToLabel" onUpdateField={onUpdateField} /></h2>
                         {onUpdateField ? (
                           <InlineRichText
                             value={proposal.preparedFor || 'Northwind Retail Pvt. Ltd.'}
@@ -295,90 +684,36 @@ export function ProposalPreview({ proposal: rawProposal, onUpdateField, onUpdate
                     <table className="std-inv-table">
                       <thead>
                         <tr>
-                          <th style={{ width: '56px', textAlign: 'left' }}>S. No.</th>
-                          <th style={{ textAlign: 'left' }}>Description</th>
-                          <th style={{ textAlign: 'right' }}>Qty</th>
-                          <th style={{ textAlign: 'right' }}>Rate</th>
-                          <th style={{ textAlign: 'right' }}>Amount</th>
+                          {columns.map((column) => <th key={column.key} style={{ textAlign: ['number', 'description'].includes(column.key) ? 'left' : 'right' }} onClick={(event) => { onSelectInvoiceCell?.({ row: null, column: column.key }); event.currentTarget.querySelector('input')?.focus(); }}>
+                            {onUpdateProposal ? <input className="invoice-column-heading" aria-label={`${column.label} column heading`} value={column.label} onChange={(event) => updateColumnLabel(column.key, event.target.value)} /> : column.label}
+                          </th>)}
                         </tr>
                       </thead>
                       <tbody>
                         {page.items.map((item, localIdx) => {
                           const globalIdx = startIndex + localIdx;
                           const qty = Number(item.qty) || 0;
-                          const rate = Number(item.rate) || 0;
-                          const amount = qty * rate;
+                          const rate = Number(item.rate ?? item.unitPrice) || 0;
+                          const amount = getInvoiceItemAmount(item);
                           return (
                             <tr key={item.id || globalIdx} className="interactive-inv-row">
-                              <td className="std-inv-sno">
-                                {globalIdx + 1}
-                                {onUpdateProposal && (
-                                  <button
-                                    type="button"
-                                    className="std-inv-row-delete-btn"
-                                    onClick={() => deleteItem(globalIdx)}
-                                    title="Delete this line item"
-                                    style={{
-                                      marginLeft: '4px',
-                                      border: 'none',
-                                      background: 'transparent',
-                                      cursor: 'pointer',
-                                      color: '#ef4444',
-                                      fontSize: '12px'
-                                    }}
-                                  >
-                                    ✕
-                                  </button>
-                                )}
-                              </td>
-                              <td>
-                                {onUpdateProposal ? (
-                                  <>
-                                    <InlineRichText
-                                      value={item.description}
-                                      onChange={(val) => updateItem(globalIdx, 'description', val)}
-                                      className="std-inv-item-desc"
-                                      placeholder="Enter item description..."
-                                      singleLine={true}
-                                    />
-                                    <InlineRichText
-                                      value={item.detail || ''}
-                                      onChange={(val) => updateItem(globalIdx, 'detail', val)}
-                                      className="std-inv-item-detail"
-                                      placeholder="Add optional detail / specifications..."
-                                    />
-                                  </>
-                                ) : (
-                                  <>
-                                    <p className="std-inv-item-desc">{item.description}</p>
-                                    {item.detail && <p className="std-inv-item-detail">{item.detail}</p>}
-                                  </>
-                                )}
-                              </td>
-                              <td style={{ textAlign: 'right' }}>
-                                {onUpdateProposal ? (
-                                  <InlineNumberCell
-                                    value={qty}
-                                    onChange={(val) => updateItem(globalIdx, 'qty', val)}
-                                    min={0}
-                                  />
-                                ) : (
-                                  qty
-                                )}
-                              </td>
-                              <td style={{ textAlign: 'right' }}>
-                                {onUpdateProposal ? (
-                                  <InlineNumberCell
-                                    value={rate}
-                                    prefix={currencySymbol}
-                                    onChange={(val) => updateItem(globalIdx, 'rate', val)}
-                                    min={0}
-                                  />
-                                ) : (
-                                  formatMoney(rate)
-                                )}
-                              </td>
-                              <td style={{ textAlign: 'right', fontWeight: 600 }}>{formatMoney(amount)}</td>
+                              {columns.map((column) => <td
+                                key={column.key}
+                                className={`${column.key === 'number' ? 'std-inv-sno' : ''} ${invoiceSelection?.row === globalIdx && invoiceSelection?.column === column.key ? 'invoice-selected-cell' : ''}`}
+                                style={{ textAlign: ['number', 'description'].includes(column.key) ? 'left' : 'right' }}
+                                onClick={(event) => focusInvoiceCell(event, globalIdx, column.key)}
+                              >
+                                {column.key === 'number' ? globalIdx + 1 :
+                                  column.key === 'description' ? <>
+                                    {onUpdateProposal ? <>
+                                      <InlineRichText value={item.description} onChange={(val) => updateItem(globalIdx, 'description', val)} className="std-inv-item-desc" singleLine={true} />
+                                      <InlineRichText value={item.detail || ''} onChange={(val) => updateItem(globalIdx, 'detail', val)} className="std-inv-item-detail" />
+                                    </> : <><p className="std-inv-item-desc">{stripHtml(item.description)}</p>{item.detail && <p className="std-inv-item-detail">{stripHtml(item.detail)}</p>}</>}
+                                  </> : column.key === 'qty' ? (onUpdateProposal ? <InlineNumberCell value={qty} onChange={(val) => updateItem(globalIdx, 'qty', val)} min={0} /> : qty) :
+                                  column.key === 'rate' ? (onUpdateProposal ? <InlineNumberCell value={rate} prefix={currencySymbol} onChange={(val) => updateItem(globalIdx, 'rate', val)} min={0} /> : formatMoney(rate)) :
+                                  column.key === 'amount' ? (onUpdateProposal ? <input className="invoice-custom-cell invoice-amount-cell" aria-label={`Amount row ${globalIdx + 1}`} type="number" min="0" step="0.01" value={item.amountOverride ?? amount} onChange={(event) => updateItem(globalIdx, 'amountOverride', event.target.value === '' ? null : Number(event.target.value))} /> : formatMoney(amount)) :
+                                  onUpdateProposal ? <input className="invoice-custom-cell" aria-label={`${column.label} row ${globalIdx + 1}`} value={item[column.key] || ''} onChange={(event) => updateItem(globalIdx, column.key, event.target.value)} /> : item[column.key] || ''}
+                              </td>)}
                             </tr>
                           );
                         })}
@@ -412,37 +747,27 @@ export function ProposalPreview({ proposal: rawProposal, onUpdateField, onUpdate
                         <div className="std-inv-totals-wrap">
                           <dl className="std-inv-totals-list">
                             <div className="std-inv-totals-row">
-                              <dt>Subtotal</dt>
+                              <dt><EditableInvoiceLabel value={proposal.subtotalLabel} fallback="Subtotal" field="subtotalLabel" onUpdateField={onUpdateField} /></dt>
                               <dd>{formatMoney(subtotal)}</dd>
                             </div>
                             <div className="std-inv-totals-row">
-                              <dt>CGST ({cgstPct}%)</dt>
+                              <dt><EditableInvoiceLabel value={proposal.cgstLabel} fallback={`CGST (${cgstPct}%)`} field="cgstLabel" onUpdateField={onUpdateField} /></dt>
                               <dd>{formatMoney(cgst)}</dd>
                             </div>
                             <div className="std-inv-totals-row">
-                              <dt>SGST ({sgstPct}%)</dt>
+                              <dt><EditableInvoiceLabel value={proposal.sgstLabel} fallback={`SGST (${sgstPct}%)`} field="sgstLabel" onUpdateField={onUpdateField} /></dt>
                               <dd>{formatMoney(sgst)}</dd>
                             </div>
                             <div className="std-inv-totals-row std-inv-total-due">
-                              <dt>Total due</dt>
+                              <dt><EditableInvoiceLabel value={proposal.totalDueLabel} fallback="Total due" field="totalDueLabel" onUpdateField={onUpdateField} /></dt>
                               <dd>{formatMoney(total)}</dd>
                             </div>
                           </dl>
                         </div>
 
                         <footer className="std-inv-footer">
-                          <h2 className="std-inv-section-label">Payment details</h2>
-                          {onUpdateField ? (
-                            <InlineRichText
-                              value={proposal.notes || 'Payment by bank transfer to iGlobus Pvt. Ltd., HDFC Bank, A/C 5010 2233 4455, IFSC HDFC0000123. Please reference the invoice number with your payment.'}
-                              onChange={(val) => onUpdateField('notes', val)}
-                              className="std-inv-notes"
-                            />
-                          ) : (
-                            <p className="std-inv-notes">
-                              {proposal.notes || 'Payment by bank transfer to iGlobus Pvt. Ltd., HDFC Bank, A/C 5010 2233 4455, IFSC HDFC0000123. Please reference the invoice number with your payment.'}
-                            </p>
-                          )}
+                          <h2 className="std-inv-section-label"><EditableInvoiceLabel value={proposal.paymentDetailsLabel} fallback="Payment details" field="paymentDetailsLabel" onUpdateField={onUpdateField} /></h2>
+                          {onUpdateField ? <InlineRichText value={proposal.notes || '<p>Payment by bank transfer. Please reference the invoice number with your payment.</p>'} onChange={(value) => onUpdateField('notes', value)} className="std-inv-notes rich-invoice-notes" /> : <div className="std-inv-notes rich-invoice-notes" dangerouslySetInnerHTML={{ __html: proposal.notes || '<p>Payment by bank transfer. Please reference the invoice number with your payment.</p>' }} />}
                         </footer>
                       </>
                     )}
@@ -507,7 +832,7 @@ export function ProposalPreview({ proposal: rawProposal, onUpdateField, onUpdate
                 {items.map((item) => {
                   const qty = Number(item.qty) || 0;
                   const rate = Number(item.rate) || 0;
-                  const lineGross = qty * rate;
+                  const lineGross = getInvoiceItemAmount(item);
                   let lineDisc = 0;
                   if (item.discountAmount) lineDisc = Number(item.discountAmount) || 0;
                   else if (item.discountPct) lineDisc = (lineGross * (Number(item.discountPct) || 0)) / 100;
@@ -1000,10 +1325,10 @@ export function ProposalPreview({ proposal: rawProposal, onUpdateField, onUpdate
                         )}
 
                         <div className="discovery-pipeline-table-wrap">
-                          <table className="discovery-pipeline-table">
+                          <table className="discovery-pipeline-table" style={{ tableLayout: (proposal.customTableColumns || []).length > 0 ? 'auto' : 'fixed' }}>
                             <thead>
                               <tr>
-                                <th style={{ width: '28%' }}>
+                                <th style={(proposal.customTableColumns || []).length > 0 ? undefined : { width: '28%' }}>
                                   {onUpdateField ? (
                                     <InlineRichText
                                       value={proposal.pipelineStageColHeader || 'PIPELINE STAGE'}
@@ -1014,7 +1339,7 @@ export function ProposalPreview({ proposal: rawProposal, onUpdateField, onUpdate
                                     proposal.pipelineStageColHeader || 'PIPELINE STAGE'
                                   )}
                                 </th>
-                                <th style={{ width: '32%' }}>
+                                <th style={(proposal.customTableColumns || []).length > 0 ? undefined : { width: '32%' }}>
                                   {onUpdateField ? (
                                     <InlineRichText
                                       value={proposal.pipelineObjectiveColHeader || 'PRIMARY OBJECTIVE'}
@@ -1025,7 +1350,7 @@ export function ProposalPreview({ proposal: rawProposal, onUpdateField, onUpdate
                                     proposal.pipelineObjectiveColHeader || 'PRIMARY OBJECTIVE'
                                   )}
                                 </th>
-                                <th style={{ width: '40%' }}>
+                                <th style={(proposal.customTableColumns || []).length > 0 ? undefined : { width: '40%' }}>
                                   {onUpdateField ? (
                                     <InlineRichText
                                       value={proposal.pipelineActionColHeader || 'AUTOMATED SYSTEM ACTION'}
@@ -1036,6 +1361,18 @@ export function ProposalPreview({ proposal: rawProposal, onUpdateField, onUpdate
                                     proposal.pipelineActionColHeader || 'AUTOMATED SYSTEM ACTION'
                                   )}
                                 </th>
+                                {(proposal.customTableColumns || []).map((col, cIdx) => (
+                                  <th key={col.key}>
+                                    <EditableText
+                                      value={col.label}
+                                      onChange={onUpdateProposal ? (val) => onUpdateProposal((prev) => ({
+                                        ...prev,
+                                        customTableColumns: (prev.customTableColumns || []).map((c, i) => i === cIdx ? { ...c, label: stripHtml(val) } : c)
+                                      })) : undefined}
+                                      singleLine={true}
+                                    />
+                                  </th>
+                                ))}
                               </tr>
                             </thead>
                             <tbody>
@@ -1093,6 +1430,16 @@ export function ProposalPreview({ proposal: rawProposal, onUpdateField, onUpdate
                                         st.action
                                       )}
                                     </td>
+                                    {(proposal.customTableColumns || []).map((col) => (
+                                      <td key={col.key}>
+                                        <EditableText
+                                          value={st[col.key] || ''}
+                                          placeholder="Enter value"
+                                          onChange={onUpdateProposal ? (val) => updatePipelineStage(globalIdx, col.key, val) : undefined}
+                                          singleLine={true}
+                                        />
+                                      </td>
+                                    ))}
                                   </tr>
                                 );
                               })}
@@ -1324,137 +1671,114 @@ export function ProposalPreview({ proposal: rawProposal, onUpdateField, onUpdate
 
     const rawSections = proposal.sections !== undefined ? proposal.sections : defaultNdaSections;
     const activeSections = rawSections.filter(s => s && (s.title?.trim() || s.content?.trim()));
+    const sectionPages = chunkArray(activeSections, 5, 5);
+    const totalNdaPages = 1 + sectionPages.length;
+
+    const updateNdaSection = (secIdx, field, val) => {
+      if (!onUpdateProposal) return;
+      onUpdateProposal((prev) => {
+        const base = [...(prev.sections !== undefined ? prev.sections : defaultNdaSections)];
+        if (!base[secIdx]) return prev;
+        base[secIdx] = { ...base[secIdx], [field]: val };
+        return { ...prev, sections: base };
+      });
+    };
 
     return (
       <div className="proposal-pages-container nda-pages-container">
-        {/* Page 1: Official Cover Page */}
-        <div className="preview-page-card">
-          <div className="preview-page-card-header">
-            <span>Page 1 of 2 · Cover Page</span>
-          </div>
-          <section className="discovery-cover-paper nda-cover-paper">
-            <img
-              src={SAMPLE_LETTERHEAD_BASE64}
-              className="letterhead-bg-img"
-              alt="Letterhead Background"
-            />
-            <div className="letterhead-content-wrap">
-              <div className="cover-card-inner">
+        <EditableCoverPage
+          proposal={proposal}
+          onUpdateField={onUpdateField}
+          pageNumber={1}
+          totalPages={totalNdaPages}
+          paperClass="discovery-cover-paper nda-cover-paper"
+          defaultTitle="Mutual Non-Disclosure Agreement (NDA)"
+          defaultRef="IGC-ibunify-02-2026"
+          dateField="effectiveDate"
+        />
 
-
-                {/* Central Badge, Title & Overview */}
-                <div className="discovery-cover-main">
-                  <h1 className="discovery-main-title">
-                    {proposal.proposalTitle || 'Mutual Non-Disclosure Agreement'}
-                    {proposal.proposalTitle && !proposal.proposalTitle.includes('(NDA)') && (
-                      <span style={{ display: 'block', marginTop: '4px' }}>(NDA)</span>
-                    )}
-                  </h1>
-                  <div className="discovery-main-subtitle">
-                    {proposal.subtitle || 'ibunify CRM by iGLOBUS Corporate Consulting'}
-                  </div>
-                  <p className="discovery-main-description">
-                    {proposal.description || proposal.descriptionText || 'Official enterprise documentation for platform deployment, legal governance, and operational handover.'}
-                  </p>
-                </div>
-
-                {/* Bottom Two-Column Metadata Box */}
-                <div className="discovery-cover-bottom-meta">
-                  <div className="discovery-meta-col">
-                    <div className="discovery-meta-heading">PREPARED FOR</div>
-                    <div className="discovery-meta-value-bold">{proposal.preparedFor || '[Client Company Name]'}</div>
-                    <div className="discovery-meta-sub">{proposal.clientAttention || 'Attn: Project Sponsor / Sales Leadership'}</div>
-                    <div className="discovery-meta-sub">Document Ref: {proposal.proposalNumber || 'IGC-ibunify-02-2026'}</div>
-                    <div className="discovery-meta-sub">Date: {proposal.effectiveDate ? proposal.effectiveDate : (proposal.date ? proposal.date : '______________________')}</div>
-                  </div>
-
-
-                  <div className="discovery-meta-col">
-                    <div className="discovery-meta-heading">SERVICE PROVIDER</div>
-                    <div className="discovery-meta-value-bold">{proposal.company || 'ibunify (iGLOBUS Corporate Consulting)'}</div>
-                    <div className="discovery-meta-sub">{proposal.companyAddress || 'Office: Madhapur, Opp. Raheja Mindspace, Hyderabad'}</div>
-                    <div className="discovery-meta-sub">{formatPortalsText(proposal.portals)}</div>
-                    <div className="discovery-meta-sub">{proposal.contacts || 'Product Owner: Pavan Chandra Duddilla'}</div>
-                    <div className="discovery-meta-sub">{proposal.productLead || 'Product Lead: Ramya | Sohail'}</div>
-                  </div>
-                </div>
-
-                <div className="discovery-cover-footer-brand">
-                  <span>ibunify</span>
-                  <small>CRM BY IGLOBUS</small>
-                </div>
+        {sectionPages.map((pageChunk, pIdx) => {
+          const pageNum = 2 + pIdx;
+          return (
+            <div key={`nda-page-${pageNum}`} className="preview-page-card">
+              <div className="preview-page-card-header">
+                <span>Page {pageNum} of {totalNdaPages} · {pageChunk.isFirst ? 'Terms & Execution' : 'Terms & Execution (Continued)'}</span>
               </div>
-            </div>
-          </section>
-        </div>
-
-        {/* Page 2: NDA Clauses & Execution */}
-        <div className="preview-page-card">
-          <div className="preview-page-card-header">
-            <span>Page 2 of 2 · Terms & Execution</span>
-          </div>
-          <section className="discovery-content-paper nda-content-paper">
-            <img
-              src={SAMPLE_LETTERHEAD_BASE64}
-              className="letterhead-bg-img"
-              alt="Letterhead Background"
-            />
-            <div className="letterhead-content-wrap">
-              {/* Document Clauses Flow */}
-              <div className="discovery-p2-body">
-                {activeSections.map((sec, sIdx) => {
-                  const isExecutionSec = sec.isExecution || sec.title?.toUpperCase().includes('EXECUTION') || sec.title?.includes('4.');
-
-                  return (
-                    <div key={sec.id || sIdx} className="discovery-section-block">
-                      {sec.title && <h2 className="discovery-section-title">{sec.title}</h2>}
-                      {isExecutionSec ? (
-                        <>
-                          {sec.content && <p className="discovery-signoff-desc">{sec.content}</p>}
-                          <div style={{ display: 'flex', gap: '16px', width: '100%', boxSizing: 'border-box', marginTop: '10px' }}>
-                            <div style={{ flex: 1, background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: '8px', padding: '12px 16px', boxSizing: 'border-box' }}>
-                              <div style={{ fontWeight: '700', color: '#0f2b6e', fontSize: '12px', marginBottom: '2px' }}>
-                                {proposal.clientSignatoryHeader || proposal.clientSignatory || `ACCEPTED FOR: [${proposal.preparedFor || 'CLIENT ENTERPRISE'}]`}
-                              </div>
-                              <div style={{ fontSize: '10.5px', color: '#64748b', marginBottom: '4px' }}>
-                                {proposal.clientSignatorySub || 'Authorized Signatory'}
-                              </div>
-                              <div style={{ height: '42px' }}></div>
-                              <div style={{ borderBottom: '1px dashed #cbd5e1', marginBottom: '8px' }}></div>
-                              <div className="sign-line" style={{ marginTop: '4px', fontSize: '11.5px', color: '#1e293b' }}>Name: {proposal.clientSignatoryName || '___________________________'}</div>
-                              <div className="sign-line" style={{ marginTop: '4px', fontSize: '11.5px', color: '#1e293b' }}>Title: {proposal.clientSignatoryTitle || '____________________________'}</div>
-                              <div className="sign-date" style={{ marginTop: '4px', fontSize: '11px', color: '#1e293b' }}>Date: {proposal.clientSignDate ? proposal.clientSignDate : (proposal.date ? proposal.date : '____________________________')}</div>
-                            </div>
-                            <div style={{ flex: 1, background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: '8px', padding: '12px 16px', boxSizing: 'border-box' }}>
-                              <div style={{ fontWeight: '700', color: '#0f2b6e', fontSize: '12px', marginBottom: '2px' }}>
-                                {proposal.providerSignatoryHeader || proposal.leadSignatory || 'ACCEPTED FOR: ibunify (iGLOBUS)'}
-                              </div>
-                              <div style={{ fontSize: '10.5px', color: '#64748b', marginBottom: '4px' }}>
-                                {proposal.providerSignatorySub || 'Authorized Signatory'}
-                              </div>
-                              <div style={{ height: '42px' }}></div>
-                              <div style={{ borderBottom: '1px dashed #cbd5e1', marginBottom: '8px' }}></div>
-                              <div className="sign-line" style={{ marginTop: '4px', fontSize: '11.5px', color: '#1e293b' }}>Name: {proposal.leadSignatoryName || proposal.providerSignatoryName || 'Pavan Chandra Duddilla'}</div>
-                              <div className="sign-line" style={{ marginTop: '4px', fontSize: '11.5px', color: '#1e293b' }}>Title: {proposal.leadSignatoryTitle || proposal.providerSignatoryTitle || 'Director'}</div>
-                              <div className="sign-date" style={{ marginTop: '4px', fontSize: '11px', color: '#1e293b' }}>Date: {proposal.leadSignDate ? proposal.leadSignDate : (proposal.providerSignDate ? proposal.providerSignDate : (proposal.date ? proposal.date : '____________________________'))}</div>
-                            </div>
-                          </div>
-                        </>
-                      ) : (
-                        <div className="discovery-section-text discovery-bullet-list">
-                          {sec.content && sec.content.split('\n').filter(l => l.trim() !== '').map((line, lIdx) => (
-                            <div key={lIdx} className="discovery-bullet-item">{line}</div>
-                          ))}
+              <section className="discovery-content-paper nda-content-paper">
+                <img
+                  src={SAMPLE_LETTERHEAD_BASE64}
+                  className="letterhead-bg-img"
+                  alt="Letterhead Background"
+                />
+                <div className="letterhead-content-wrap">
+                  <div className="discovery-p2-body">
+                    {!pageChunk.isFirst && (
+                      <div className="discovery-section-block" style={{ marginBottom: '10px', borderBottom: '1px solid #e2e8f0', paddingBottom: '6px' }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                          <h3 style={{ margin: 0, fontSize: '13px', fontWeight: '800', color: '#0f2b6e' }}>
+                            {stripHtml(proposal.proposalTitle || 'Mutual Non-Disclosure Agreement')} (Continued)
+                          </h3>
+                          <span style={{ fontSize: '11px', color: '#64748b' }}>
+                            Doc Ref: {stripHtml(proposal.proposalNumber || 'IGC-ibunify-02-2026')}
+                          </span>
                         </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
+                      </div>
+                    )}
+                    {pageChunk.items.map((sec, localIdx) => {
+                      const globalIdx = pageChunk.startIndex + localIdx;
+                      const isExecutionSec = sec.isExecution || sec.title?.toUpperCase().includes('EXECUTION') || sec.title?.includes('4.');
 
+                      return (
+                        <div key={sec.id || globalIdx} className="discovery-section-block">
+                          <EditableText
+                            as="h2"
+                            value={sec.title}
+                            onChange={onUpdateProposal ? (val) => updateNdaSection(globalIdx, 'title', val) : undefined}
+                            className="discovery-section-title"
+                            singleLine={true}
+                          />
+                          {isExecutionSec ? (
+                            <>
+                              {onUpdateProposal ? (
+                                <InlineRichText
+                                  value={sec.content || ''}
+                                  onChange={(val) => updateNdaSection(globalIdx, 'content', val)}
+                                  className="discovery-signoff-desc"
+                                />
+                              ) : (
+                                sec.content && <p className="discovery-signoff-desc">{sec.content}</p>
+                              )}
+                              <EditableSignoffGrid
+                                proposal={proposal}
+                                onUpdateField={onUpdateField}
+                                providerNameField="leadSignatoryName"
+                                providerTitleField="leadSignatoryTitle"
+                                providerDateField="leadSignDate"
+                              />
+                            </>
+                          ) : (
+                            <div className="discovery-section-text discovery-bullet-list">
+                              {onUpdateProposal ? (
+                                <InlineRichText
+                                  value={sec.content || ''}
+                                  onChange={(val) => updateNdaSection(globalIdx, 'content', val)}
+                                />
+                              ) : (
+                                sec.content && sec.content.split('\n').filter(l => l.trim() !== '').map((line, lIdx) => (
+                                  <div key={lIdx} className="discovery-bullet-item">{line}</div>
+                                ))
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              </section>
             </div>
-          </section>
-        </div>
+          );
+        })}
       </div>
     );
   }
@@ -1497,128 +1821,102 @@ export function ProposalPreview({ proposal: rawProposal, onUpdateField, onUpdate
 
     const rawSections = proposal.sections !== undefined ? proposal.sections : defaultMsaSections;
     const activeSections = rawSections.filter(s => s && (s.title?.trim() || s.content?.trim()));
+    const sectionPages = chunkArray(activeSections, 5, 5);
+    const totalMsaPages = 1 + sectionPages.length;
+
+    const updateMsaSection = (secIdx, field, val) => {
+      if (!onUpdateProposal) return;
+      onUpdateProposal((prev) => {
+        const base = [...(prev.sections !== undefined ? prev.sections : defaultMsaSections)];
+        if (!base[secIdx]) return prev;
+        base[secIdx] = { ...base[secIdx], [field]: val };
+        return { ...prev, sections: base };
+      });
+    };
 
     return (
       <div className="proposal-pages-container msa-pages-container">
-        {/* Page 1: Official Cover Page */}
-        <div className="preview-page-card">
-          <div className="preview-page-card-header">
-            <span>Page 1 of 2 · Cover Page</span>
-          </div>
-          <section className="discovery-cover-paper msa-cover-paper">
-            <img
-              src={SAMPLE_LETTERHEAD_BASE64}
-              className="letterhead-bg-img"
-              alt="Letterhead Background"
-            />
-            <div className="letterhead-content-wrap">
-              <div className="cover-card-inner">
+        <EditableCoverPage
+          proposal={proposal}
+          onUpdateField={onUpdateField}
+          pageNumber={1}
+          totalPages={totalMsaPages}
+          paperClass="discovery-cover-paper msa-cover-paper"
+          defaultTitle="Master Services Agreement (MSA)"
+          defaultRef="IGC-ibunify-04-2026"
+          dateField="executionDate"
+        />
 
-
-                <div className="discovery-cover-main">
-                  <h1 className="discovery-main-title">
-                    {proposal.proposalTitle || 'Master Services Agreement (MSA)'}
-                  </h1>
-                  <div className="discovery-main-subtitle">
-                    {proposal.subtitle || 'ibunify CRM by iGLOBUS Corporate Consulting'}
-                  </div>
-                  <p className="discovery-main-description">
-                    {proposal.description || proposal.descriptionText || 'Official enterprise documentation for platform deployment, legal governance, and operational handover.'}
-                  </p>
-                </div>
-
-                <div className="discovery-cover-bottom-meta">
-                  <div className="discovery-meta-col">
-                    <div className="discovery-meta-heading">PREPARED FOR</div>
-                    <div className="discovery-meta-value-bold">{proposal.preparedFor || '[Client Company Name]'}</div>
-                    <div className="discovery-meta-sub">{proposal.clientAttention || 'Attn: Project Sponsor / Sales Leadership'}</div>
-                    <div className="discovery-meta-sub">Document Ref: {proposal.proposalNumber || 'IGC-ibunify-04-2026'}</div>
-                    <div className="discovery-meta-sub">Date: {proposal.executionDate ? proposal.executionDate : (proposal.date ? proposal.date : '______________________')}</div>
-                  </div>
-
-
-                  <div className="discovery-meta-col">
-                    <div className="discovery-meta-heading">SERVICE PROVIDER</div>
-                    <div className="discovery-meta-value-bold">{proposal.company || 'ibunify (iGLOBUS Corporate Consulting)'}</div>
-                    <div className="discovery-meta-sub">{proposal.companyAddress || 'Office: Madhapur, Opp. Raheja Mindspace, Hyderabad'}</div>
-                    <div className="discovery-meta-sub">{formatPortalsText(proposal.portals)}</div>
-                    <div className="discovery-meta-sub">{proposal.contacts || 'Product Owner: Pavan Chandra Duddilla'}</div>
-                    <div className="discovery-meta-sub">{proposal.productLead || 'Product Lead: Ramya | Sohail'}</div>
-                  </div>
-                </div>
-
-                <div className="discovery-cover-footer-brand">
-                  <span>ibunify</span>
-                  <small>CRM BY IGLOBUS</small>
-                </div>
+        {sectionPages.map((pageChunk, pIdx) => {
+          const pageNum = 2 + pIdx;
+          return (
+            <div key={`msa-page-${pageNum}`} className="preview-page-card">
+              <div className="preview-page-card-header">
+                <span>Page {pageNum} of {totalMsaPages} · {pageChunk.isFirst ? 'Framework & Execution' : 'Framework & Execution (Continued)'}</span>
               </div>
-            </div>
-          </section>
-        </div>
-
-        {/* Page 2: MSA Clauses & Execution */}
-        <div className="preview-page-card">
-          <div className="preview-page-card-header">
-            <span>Page 2 of 2 · Framework & Execution</span>
-          </div>
-          <section className="discovery-content-paper msa-content-paper">
-            <img
-              src={SAMPLE_LETTERHEAD_BASE64}
-              className="letterhead-bg-img"
-              alt="Letterhead Background"
-            />
-            <div className="letterhead-content-wrap">
-              <div className="discovery-p2-body">
-                {activeSections.map((sec, sIdx) => {
-                  const isExecutionSec = sec.isExecution || sec.title?.toUpperCase().includes('GOVERNING LAW') || sec.title?.includes('5.');
-
-                  return (
-                    <div key={sec.id || sIdx} className="discovery-section-block">
-                      {sec.title && <h2 className="discovery-section-title">{sec.title}</h2>}
-                      <div className="discovery-section-text discovery-bullet-list">
-                        {sec.content && sec.content.split('\n').filter(l => l.trim() !== '').map((line, lIdx) => (
-                          <div key={lIdx} className="discovery-bullet-item">{line}</div>
-                        ))}
-                      </div>
-                      {isExecutionSec && (
-                        <div style={{ display: 'flex', gap: '16px', width: '100%', boxSizing: 'border-box', marginTop: '10px' }}>
-                          <div style={{ flex: 1, background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: '8px', padding: '12px 16px', boxSizing: 'border-box' }}>
-                            <div style={{ fontWeight: '700', color: '#0f2b6e', fontSize: '12px', marginBottom: '2px' }}>
-                              {proposal.clientSignatoryHeader || proposal.clientSignatory || `ACCEPTED FOR: [${proposal.preparedFor || 'CLIENT ENTERPRISE'}]`}
-                            </div>
-                            <div style={{ fontSize: '10.5px', color: '#64748b', marginBottom: '4px' }}>
-                              {proposal.clientSignatorySub || 'Authorized Signatory'}
-                            </div>
-                            <div style={{ height: '42px' }}></div>
-                            <div style={{ borderBottom: '1px dashed #cbd5e1', marginBottom: '8px' }}></div>
-                            <div className="sign-line" style={{ marginTop: '4px', fontSize: '11.5px', color: '#1e293b' }}>Name: {proposal.clientSignatoryName || '___________________________'}</div>
-                            <div className="sign-line" style={{ marginTop: '4px', fontSize: '11.5px', color: '#1e293b' }}>Title: {proposal.clientSignatoryTitle || '____________________________'}</div>
-                            <div className="sign-date" style={{ marginTop: '4px', fontSize: '11px', color: '#1e293b' }}>Date: {proposal.clientSignDate ? proposal.clientSignDate : (proposal.date ? proposal.date : '____________________________')}</div>
-                          </div>
-
-                          <div style={{ flex: 1, background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: '8px', padding: '12px 16px', boxSizing: 'border-box' }}>
-                            <div style={{ fontWeight: '700', color: '#0f2b6e', fontSize: '12px', marginBottom: '2px' }}>
-                              {proposal.providerSignatoryHeader || proposal.leadSignatory || 'ACCEPTED FOR: ibunify (iGLOBUS)'}
-                            </div>
-                            <div style={{ fontSize: '10.5px', color: '#64748b', marginBottom: '4px' }}>
-                              {proposal.providerSignatorySub || 'Authorized Signatory'}
-                            </div>
-                            <div style={{ height: '42px' }}></div>
-                            <div style={{ borderBottom: '1px dashed #cbd5e1', marginBottom: '8px' }}></div>
-                            <div className="sign-line" style={{ marginTop: '4px', fontSize: '11.5px', color: '#1e293b' }}>Name: {proposal.leadSignatoryName || proposal.providerSignatoryName || 'Pavan Chandra Duddilla'}</div>
-                            <div className="sign-line" style={{ marginTop: '4px', fontSize: '11.5px', color: '#1e293b' }}>Title: {proposal.leadSignatoryTitle || proposal.providerSignatoryTitle || 'Director'}</div>
-                            <div className="sign-date" style={{ marginTop: '4px', fontSize: '11px', color: '#1e293b' }}>Date: {proposal.leadSignDate ? proposal.leadSignDate : (proposal.providerSignDate ? proposal.providerSignDate : (proposal.date ? proposal.date : '____________________________'))}</div>
-                          </div>
+              <section className="discovery-content-paper msa-content-paper">
+                <img
+                  src={SAMPLE_LETTERHEAD_BASE64}
+                  className="letterhead-bg-img"
+                  alt="Letterhead Background"
+                />
+                <div className="letterhead-content-wrap">
+                  <div className="discovery-p2-body">
+                    {!pageChunk.isFirst && (
+                      <div className="discovery-section-block" style={{ marginBottom: '10px', borderBottom: '1px solid #e2e8f0', paddingBottom: '6px' }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                          <h3 style={{ margin: 0, fontSize: '13px', fontWeight: '800', color: '#0f2b6e' }}>
+                            {stripHtml(proposal.proposalTitle || 'Master Services Agreement (MSA)')} (Continued)
+                          </h3>
+                          <span style={{ fontSize: '11px', color: '#64748b' }}>
+                            Doc Ref: {stripHtml(proposal.proposalNumber || 'IGC-ibunify-04-2026')}
+                          </span>
                         </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
+                      </div>
+                    )}
+                    {pageChunk.items.map((sec, localIdx) => {
+                      const globalIdx = pageChunk.startIndex + localIdx;
+                      const isExecutionSec = sec.isExecution || sec.title?.toUpperCase().includes('GOVERNING LAW') || sec.title?.includes('5.');
 
+                      return (
+                        <div key={sec.id || globalIdx} className="discovery-section-block">
+                          <EditableText
+                            as="h2"
+                            value={sec.title}
+                            onChange={onUpdateProposal ? (val) => updateMsaSection(globalIdx, 'title', val) : undefined}
+                            className="discovery-section-title"
+                            singleLine={true}
+                          />
+                          <div className="discovery-section-text discovery-bullet-list">
+                            {onUpdateProposal ? (
+                              <InlineRichText
+                                value={sec.content || ''}
+                                onChange={(val) => updateMsaSection(globalIdx, 'content', val)}
+                              />
+                            ) : (
+                              sec.content && sec.content.split('\n').filter(l => l.trim() !== '').map((line, lIdx) => (
+                                <div key={lIdx} className="discovery-bullet-item">{line}</div>
+                              ))
+                            )}
+                          </div>
+                          {isExecutionSec && (
+                            <EditableSignoffGrid
+                              proposal={proposal}
+                              onUpdateField={onUpdateField}
+                              providerNameField="leadSignatoryName"
+                              providerTitleField="leadSignatoryTitle"
+                              providerDateField="leadSignDate"
+                            />
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              </section>
             </div>
-          </section>
-        </div>
+          );
+        })}
       </div>
     );
   }
@@ -1626,7 +1924,7 @@ export function ProposalPreview({ proposal: rawProposal, onUpdateField, onUpdate
   const isSla = proposal.documentType === 'sla';
 
   if (isSla) {
-    const rawIncidentBenchmarks = proposal.incidentBenchmarks || [
+    const defaultIncidentBenchmarks = [
       {
         id: 'inc-1',
         level: 'P1 - Critical',
@@ -1656,165 +1954,212 @@ export function ProposalPreview({ proposal: rawProposal, onUpdateField, onUpdate
         resolutionTarget: '< 48 Hours'
       }
     ];
+    const rawIncidentBenchmarks = proposal.incidentBenchmarks || defaultIncidentBenchmarks;
     const incidentBenchmarks = rawIncidentBenchmarks.filter(inc => inc && (inc.level?.trim() || inc.impact?.trim()));
 
-    const rawEscalationMatrix = proposal.escalationMatrix || [
+    const defaultEscalationMatrix = [
       'Level 1 (Helpdesk): support@ibunify.com | Ticket Portal',
       'Level 2 (Technical Lead): Rama Krishna (ramakrishna@iglobus.com)',
       'Level 3 (Practice Lead): Rama Krishna (ramakrishna@iglobuscc.com)'
     ];
+    const rawEscalationMatrix = proposal.escalationMatrix || defaultEscalationMatrix;
     const escalationMatrix = rawEscalationMatrix.filter(esc => typeof esc === 'string' && esc.trim() !== '');
+
+    const slaPages = chunkArray(incidentBenchmarks, 5, 7);
+    const totalSlaPages = 1 + slaPages.length;
+
+    const updateBenchmark = (idx, field, val) => {
+      if (!onUpdateProposal) return;
+      onUpdateProposal((prev) => {
+        const list = [...(prev.incidentBenchmarks || defaultIncidentBenchmarks)];
+        if (!list[idx]) return prev;
+        list[idx] = { ...list[idx], [field]: stripHtml(val) };
+        return { ...prev, incidentBenchmarks: list };
+      });
+    };
+
+    const addBenchmark = () => {
+      if (!onUpdateProposal) return;
+      onUpdateProposal((prev) => {
+        const list = [...(prev.incidentBenchmarks || defaultIncidentBenchmarks)];
+        list.push({
+          id: `inc-${Date.now()}`,
+          level: `P${list.length + 1} - Custom`,
+          impact: 'Define impact scope',
+          responseSla: '< 4 Hours',
+          resolutionTarget: '< 24 Hours'
+        });
+        return { ...prev, incidentBenchmarks: list };
+      });
+    };
+
+    const deleteBenchmark = (idx) => {
+      if (!onUpdateProposal) return;
+      onUpdateProposal((prev) => ({
+        ...prev,
+        incidentBenchmarks: (prev.incidentBenchmarks || defaultIncidentBenchmarks).filter((_, i) => i !== idx)
+      }));
+    };
+
+    const updateEscalation = (idx, val) => {
+      if (!onUpdateProposal) return;
+      onUpdateProposal((prev) => {
+        const list = [...(prev.escalationMatrix || defaultEscalationMatrix)];
+        list[idx] = stripHtml(val);
+        return { ...prev, escalationMatrix: list };
+      });
+    };
 
     return (
       <div className="proposal-pages-container sla-pages-container">
-        {/* Page 1: Official Deep Royal Blue Cover Page */}
-        <div className="preview-page-card">
-          <div className="preview-page-card-header">
-            <span>Page 1 of 2 · Cover Page</span>
-          </div>
-          <section className="discovery-cover-paper sla-cover-paper">
-            <img
-              src={SAMPLE_LETTERHEAD_BASE64}
-              className="letterhead-bg-img"
-              alt="Letterhead Background"
-            />
-            <div className="letterhead-content-wrap">
-              <div className="cover-card-inner">
+        <EditableCoverPage
+          proposal={proposal}
+          onUpdateField={onUpdateField}
+          pageNumber={1}
+          totalPages={totalSlaPages}
+          paperClass="discovery-cover-paper sla-cover-paper"
+          defaultTitle="Service Level Agreement (SLA)"
+          defaultRef="IGC-ibunify-06-2026"
+          dateField="effectiveDate"
+        />
 
-
-                <div className="discovery-cover-main">
-                  <h1 className="discovery-main-title">
-                    {proposal.proposalTitle || 'Service Level Agreement (SLA)'}
-                  </h1>
-                  <div className="discovery-main-subtitle">
-                    {proposal.subtitle || 'ibunify CRM by iGLOBUS Corporate Consulting'}
-                  </div>
-                  <p className="discovery-main-description">
-                    {proposal.description || proposal.descriptionText || 'Official enterprise documentation for platform deployment, legal governance, and operational handover.'}
-                  </p>
-                </div>
-
-                <div className="discovery-cover-bottom-meta">
-                  <div className="discovery-meta-col">
-                    <div className="discovery-meta-heading">PREPARED FOR</div>
-                    <div className="discovery-meta-value-bold">{proposal.preparedFor || '[Client Company Name]'}</div>
-                    <div className="discovery-meta-sub">{proposal.clientAttention || 'Attn: Project Sponsor / Sales Leadership'}</div>
-                    <div className="discovery-meta-sub">Document Ref: {proposal.proposalNumber || 'IGC-ibunify-06-2026'}</div>
-                    <div className="discovery-meta-sub">Date: {proposal.effectiveDate ? proposal.effectiveDate : (proposal.date ? proposal.date : '______________________')}</div>
-                  </div>
-
-
-                  <div className="discovery-meta-col">
-                    <div className="discovery-meta-heading">SERVICE PROVIDER</div>
-                    <div className="discovery-meta-value-bold">{proposal.company || 'ibunify (iGLOBUS Corporate Consulting)'}</div>
-                    <div className="discovery-meta-sub">{proposal.companyAddress || 'Office: Madhapur, Opp. Raheja Mindspace, Hyderabad'}</div>
-                    <div className="discovery-meta-sub">{formatPortalsText(proposal.portals)}</div>
-                    <div className="discovery-meta-sub">{proposal.contacts || 'Product Owner: Pavan Chandra Duddilla'}</div>
-                    <div className="discovery-meta-sub">{proposal.productLead || 'Product Lead: Ramya | Sohail'}</div>
-                  </div>
-                </div>
-
-                <div className="discovery-cover-footer-brand">
-                  <span>ibunify</span>
-                  <small>CRM BY IGLOBUS</small>
-                </div>
+        {slaPages.map((pageChunk, pIdx) => {
+          const pageNum = 2 + pIdx;
+          return (
+            <div key={`sla-page-${pageNum}`} className="preview-page-card">
+              <div className="preview-page-card-header">
+                <span>Page {pageNum} of {totalSlaPages} · {pageChunk.isFirst ? 'SLA Matrix & Support' : 'SLA Matrix & Support (Continued)'}</span>
               </div>
-            </div>
-          </section>
-        </div>
-
-        {/* Page 2: Uptime, Benchmarks & Escalation Matrix */}
-        <div className="preview-page-card">
-          <div className="preview-page-card-header">
-            <span>Page 2 of 2 · SLA Matrix & Support</span>
-          </div>
-          <section className="discovery-content-paper sla-content-paper">
-            <img
-              src={SAMPLE_LETTERHEAD_BASE64}
-              className="letterhead-bg-img"
-              alt="Letterhead Background"
-            />
-            <div className="letterhead-content-wrap">
-              <div className="discovery-p2-body">
-                {/* Section 1 */}
-                <div className="discovery-section-block">
-                  <h2 className="discovery-section-title">1. SERVICE UPTIME & INFRASTRUCTURE COMMITMENT</h2>
-                  <div className="discovery-section-text">
-                    {proposal.uptimeCommitment || 'ibunify guarantees a minimum of 99.9% Platform Availability for core cloud telephony, CRM databases, and AI routing endpoints, excluding scheduled maintenance windows.'}
-                  </div>
-                </div>
-
-                {/* Section 2: 4-Column Table */}
-                <div className="discovery-section-block">
-                  <h2 className="discovery-section-title">2. INCIDENT PRIORITY & TURNAROUND BENCHMARKS</h2>
-                  <table className="discovery-pipeline-table">
-                    <thead>
-                      <tr>
-                        <th style={{ width: '22%' }}>PRIORITY LEVEL</th>
-                        <th style={{ width: '42%' }}>DEFINITION & IMPACT</th>
-                        <th style={{ width: '18%', textAlign: 'center' }}>RESPONSE SLA</th>
-                        <th style={{ width: '18%', textAlign: 'center' }}>RESOLUTION TARGET</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {incidentBenchmarks.map((inc, idx) => (
-                        <tr key={inc.id || idx}>
-                          <td style={{ fontWeight: '700', color: '#1e3a8a' }}>{inc.level}</td>
-                          <td>{inc.impact}</td>
-                          <td style={{ textAlign: 'center', fontWeight: '600', color: '#0f766e' }}>{inc.responseSla}</td>
-                          <td style={{ textAlign: 'center', fontWeight: '600', color: '#1e3a8a' }}>{inc.resolutionTarget}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-
-                {/* Section 3: Escalation Matrix */}
-                <div className="discovery-section-block">
-                  <h2 className="discovery-section-title">3. ESCALATION MATRIX</h2>
-                  <div className="discovery-bullet-list">
-                    {escalationMatrix.map((esc, idx) => (
-                      <div key={idx} className="discovery-bullet-item">• {esc}</div>
-                    ))}
-                  </div>
-                </div>
-
-                {/* Signatory / Acknowledgment Box */}
-                <div className="discovery-section-block" style={{ marginTop: '10px' }}>
-                  <div style={{ display: 'flex', gap: '16px', width: '100%', boxSizing: 'border-box' }}>
-                    <div style={{ flex: 1, background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: '8px', padding: '12px 16px', boxSizing: 'border-box' }}>
-                      <div style={{ fontWeight: '700', color: '#0f2b6e', fontSize: '12px', marginBottom: '2px' }}>
-                        {proposal.clientSignatoryHeader || `ACCEPTED FOR: [${proposal.preparedFor || 'CLIENT ENTERPRISE'}]`}
+              <section className="discovery-content-paper sla-content-paper">
+                <img
+                  src={SAMPLE_LETTERHEAD_BASE64}
+                  className="letterhead-bg-img"
+                  alt="Letterhead Background"
+                />
+                <div className="letterhead-content-wrap">
+                  <div className="discovery-p2-body">
+                    {!pageChunk.isFirst && (
+                      <div className="discovery-section-block" style={{ marginBottom: '10px', borderBottom: '1px solid #e2e8f0', paddingBottom: '6px' }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                          <h3 style={{ margin: 0, fontSize: '13px', fontWeight: '800', color: '#0f2b6e' }}>
+                            {stripHtml(proposal.proposalTitle || 'Service Level Agreement (SLA)')} (Continued)
+                          </h3>
+                          <span style={{ fontSize: '11px', color: '#64748b' }}>
+                            Doc Ref: {stripHtml(proposal.proposalNumber || 'IGC-ibunify-06-2026')}
+                          </span>
+                        </div>
                       </div>
-                      <div style={{ fontSize: '10.5px', color: '#64748b', marginBottom: '4px' }}>
-                        {proposal.clientSignatorySub || 'Authorized Signatory'}
+                    )}
+
+                    {pageChunk.isFirst && (
+                      <div className="discovery-section-block">
+                        <h2 className="discovery-section-title">1. SERVICE UPTIME & INFRASTRUCTURE COMMITMENT</h2>
+                        <div className="discovery-section-text">
+                          <EditableText
+                            value={proposal.uptimeCommitment}
+                            fallback="ibunify guarantees a minimum of 99.9% Platform Availability for core cloud telephony, CRM databases, and AI routing endpoints, excluding scheduled maintenance windows."
+                            onChange={onUpdateField ? (val) => onUpdateField('uptimeCommitment', val) : undefined}
+                          />
+                        </div>
                       </div>
-                      <div style={{ height: '42px' }}></div>
-                      <div style={{ borderBottom: '1px dashed #cbd5e1', marginBottom: '8px' }}></div>
-                      <div className="sign-line" style={{ marginTop: '4px', fontSize: '11.5px', color: '#1e293b' }}>Name: {proposal.clientSignatoryName || '___________________________'}</div>
-                      <div className="sign-line" style={{ marginTop: '4px', fontSize: '11.5px', color: '#1e293b' }}>Title: {proposal.clientSignatoryTitle || '____________________________'}</div>
-                      <div className="sign-date" style={{ marginTop: '4px', fontSize: '11px', color: '#1e293b' }}>Date: {proposal.clientSignDate ? proposal.clientSignDate : (proposal.date ? proposal.date : '____________________________')}</div>
+                    )}
+
+                    <div className="discovery-section-block">
+                      <h2 className="discovery-section-title">
+                        {pageChunk.isFirst ? '2. INCIDENT PRIORITY & TURNAROUND BENCHMARKS' : '2. INCIDENT PRIORITY & TURNAROUND BENCHMARKS (CONTINUED)'}
+                      </h2>
+                      <table className="discovery-pipeline-table" style={{ tableLayout: (proposal.customTableColumns || []).length > 0 ? 'auto' : 'fixed' }}>
+                        <thead>
+                          <tr>
+                            <th style={(proposal.customTableColumns || []).length > 0 ? undefined : { width: '22%' }}>PRIORITY LEVEL</th>
+                            <th style={(proposal.customTableColumns || []).length > 0 ? undefined : { width: '42%' }}>DEFINITION & IMPACT</th>
+                            <th style={(proposal.customTableColumns || []).length > 0 ? { textAlign: 'center' } : { width: '18%', textAlign: 'center' }}>RESPONSE SLA</th>
+                            <th style={(proposal.customTableColumns || []).length > 0 ? { textAlign: 'center' } : { width: '18%', textAlign: 'center' }}>RESOLUTION TARGET</th>
+                            {(proposal.customTableColumns || []).map((col, cIdx) => (
+                              <th key={col.key}>
+                                <EditableText
+                                  value={col.label}
+                                  onChange={onUpdateProposal ? (val) => onUpdateProposal((prev) => ({
+                                    ...prev,
+                                    customTableColumns: (prev.customTableColumns || []).map((c, i) => i === cIdx ? { ...c, label: stripHtml(val) } : c)
+                                  })) : undefined}
+                                  singleLine={true}
+                                />
+                              </th>
+                            ))}
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {pageChunk.items.map((inc, localIdx) => {
+                            const globalIdx = pageChunk.startIndex + localIdx;
+                            return (
+                              <tr key={inc.id || globalIdx} className="interactive-inv-row">
+                                <td style={{ fontWeight: '700', color: '#1e3a8a' }}>
+                                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                    {onUpdateProposal && (
+                                      <button type="button" onClick={() => deleteBenchmark(globalIdx)} title="Delete row" style={{ border: 'none', background: 'transparent', color: '#ef4444', cursor: 'pointer', fontSize: '11px', padding: 0 }}>✕</button>
+                                    )}
+                                    <EditableText value={inc.level} onChange={onUpdateProposal ? (val) => updateBenchmark(globalIdx, 'level', val) : undefined} singleLine={true} />
+                                  </div>
+                                </td>
+                                <td>
+                                  <EditableText value={inc.impact} onChange={onUpdateProposal ? (val) => updateBenchmark(globalIdx, 'impact', val) : undefined} />
+                                </td>
+                                <td style={{ textAlign: 'center', fontWeight: '600', color: '#0f766e' }}>
+                                  <EditableText value={inc.responseSla} onChange={onUpdateProposal ? (val) => updateBenchmark(globalIdx, 'responseSla', val) : undefined} singleLine={true} />
+                                </td>
+                                <td style={{ textAlign: 'center', fontWeight: '600', color: '#1e3a8a' }}>
+                                  <EditableText value={inc.resolutionTarget} onChange={onUpdateProposal ? (val) => updateBenchmark(globalIdx, 'resolutionTarget', val) : undefined} singleLine={true} />
+                                </td>
+                                {(proposal.customTableColumns || []).map((col) => (
+                                  <td key={col.key}>
+                                    <EditableText value={inc[col.key] || ''} placeholder="Enter value" onChange={onUpdateProposal ? (val) => updateBenchmark(globalIdx, col.key, val) : undefined} singleLine={true} />
+                                  </td>
+                                ))}
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                      {onUpdateProposal && pageChunk.isLast && (
+                        <div style={{ marginTop: '8px' }}>
+                          <button type="button" onClick={addBenchmark} style={{ padding: '4px 10px', fontSize: '11.5px', fontWeight: 600, color: '#0284c7', background: '#f0f9ff', border: '1px dashed #0284c7', borderRadius: '4px', cursor: 'pointer' }}>
+                            + Add Priority Level
+                          </button>
+                        </div>
+                      )}
                     </div>
-                    <div style={{ flex: 1, background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: '8px', padding: '12px 16px', boxSizing: 'border-box' }}>
-                      <div style={{ fontWeight: '700', color: '#0f2b6e', fontSize: '12px', marginBottom: '2px' }}>
-                        {proposal.providerSignatoryHeader || 'ACCEPTED FOR: ibunify (iGLOBUS)'}
-                      </div>
-                      <div style={{ fontSize: '10.5px', color: '#64748b', marginBottom: '4px' }}>
-                        {proposal.providerSignatorySub || 'Authorized Signatory'}
-                      </div>
-                      <div style={{ height: '42px' }}></div>
-                      <div style={{ borderBottom: '1px dashed #cbd5e1', marginBottom: '8px' }}></div>
-                      <div className="sign-line" style={{ marginTop: '4px', fontSize: '11.5px', color: '#1e293b' }}>Name: {proposal.leadSignatoryName || proposal.providerSignatoryName || 'Pavan Chandra Duddilla'}</div>
-                      <div className="sign-line" style={{ marginTop: '4px', fontSize: '11.5px', color: '#1e293b' }}>Title: {proposal.leadSignatoryTitle || proposal.providerSignatoryTitle || 'Director'}</div>
-                      <div className="sign-date" style={{ marginTop: '4px', fontSize: '11px', color: '#1e293b' }}>Date: {proposal.leadSignDate ? proposal.leadSignDate : (proposal.providerSignDate ? proposal.providerSignDate : (proposal.date ? proposal.date : '____________________________'))}</div>
-                    </div>
+
+                    {pageChunk.isLast && (
+                      <>
+                        <div className="discovery-section-block">
+                          <h2 className="discovery-section-title">3. ESCALATION MATRIX</h2>
+                          <div className="discovery-bullet-list">
+                            {escalationMatrix.map((esc, idx) => (
+                              <div key={idx} className="discovery-bullet-item">
+                                • <EditableText value={esc} onChange={onUpdateProposal ? (val) => updateEscalation(idx, val) : undefined} singleLine={true} style={{ display: 'inline-block' }} />
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+
+                        <div className="discovery-section-block" style={{ marginTop: '10px' }}>
+                          <EditableSignoffGrid
+                            proposal={proposal}
+                            onUpdateField={onUpdateField}
+                            providerNameField="leadSignatoryName"
+                            providerTitleField="leadSignatoryTitle"
+                            providerDateField="leadSignDate"
+                          />
+                        </div>
+                      </>
+                    )}
                   </div>
                 </div>
-              </div>
-
+              </section>
             </div>
-          </section>
-        </div>
+          );
+        })}
       </div>
     );
   }
@@ -1822,7 +2167,7 @@ export function ProposalPreview({ proposal: rawProposal, onUpdateField, onUpdate
   const isPo = proposal.documentType === 'po';
 
   if (isPo) {
-    const rawOrderScheduleItems = proposal.orderScheduleItems || [
+    const defaultOrderScheduleItems = [
       {
         id: 'po-item-1',
         description: 'One-Time Implementation & Setup Fee',
@@ -1859,181 +2204,223 @@ export function ProposalPreview({ proposal: rawProposal, onUpdateField, onUpdate
         totalAmount: 'As Per Qty'
       }
     ];
+    const rawOrderScheduleItems = proposal.orderScheduleItems || defaultOrderScheduleItems;
     const orderScheduleItems = rawOrderScheduleItems.filter(item => item && (item.description?.trim() || item.totalAmount?.trim() || item.unitPrice?.trim()));
+    const poPages = chunkArray(orderScheduleItems, 6, 8);
+    const totalPoPages = 1 + poPages.length;
+
+    const updatePoItem = (idx, field, val) => {
+      if (!onUpdateProposal) return;
+      onUpdateProposal((prev) => {
+        const list = [...(prev.orderScheduleItems || defaultOrderScheduleItems)];
+        if (!list[idx]) return prev;
+        list[idx] = { ...list[idx], [field]: stripHtml(val) };
+        return { ...prev, orderScheduleItems: list };
+      });
+    };
+
+    const addPoItem = () => {
+      if (!onUpdateProposal) return;
+      onUpdateProposal((prev) => {
+        const list = [...(prev.orderScheduleItems || defaultOrderScheduleItems)];
+        list.push({
+          id: `po-item-${Date.now()}`,
+          description: 'New Order Line Item',
+          qtyUnit: '1 Unit',
+          unitPrice: '₹0',
+          totalAmount: '₹0'
+        });
+        return { ...prev, orderScheduleItems: list };
+      });
+    };
+
+    const deletePoItem = (idx) => {
+      if (!onUpdateProposal) return;
+      onUpdateProposal((prev) => ({
+        ...prev,
+        orderScheduleItems: (prev.orderScheduleItems || defaultOrderScheduleItems).filter((_, i) => i !== idx)
+      }));
+    };
 
     return (
       <div className="proposal-pages-container po-pages-container">
-        {/* Page 1: Official Deep Royal Blue Cover Page */}
-        <div className="preview-page-card">
-          <div className="preview-page-card-header">
-            <span>Page 1 of 2 · Cover Page</span>
-          </div>
-          <section className="discovery-cover-paper po-cover-paper">
-            <img
-              src={SAMPLE_LETTERHEAD_BASE64}
-              className="letterhead-bg-img"
-              alt="Letterhead Background"
-            />
-            <div className="letterhead-content-wrap">
-              <div className="cover-card-inner">
+        <EditableCoverPage
+          proposal={proposal}
+          onUpdateField={onUpdateField}
+          pageNumber={1}
+          totalPages={totalPoPages}
+          paperClass="discovery-cover-paper po-cover-paper"
+          defaultTitle="Purchase Order (PO Template)"
+          defaultRef="IGC-ibunify-07-2026"
+          dateField="poDate"
+        />
 
-
-                <div className="discovery-cover-main">
-                  <h1 className="discovery-main-title">
-                    {proposal.proposalTitle || 'Purchase Order (PO Template)'}
-                  </h1>
-                  <div className="discovery-main-subtitle">
-                    {proposal.subtitle || 'ibunify CRM by iGLOBUS Corporate Consulting'}
-                  </div>
-                  <p className="discovery-main-description">
-                    {proposal.description || proposal.descriptionText || 'Official enterprise documentation for platform deployment, legal governance, and operational handover.'}
-                  </p>
-                </div>
-
-                <div className="discovery-cover-bottom-meta">
-                  <div className="discovery-meta-col">
-                    <div className="discovery-meta-heading">PREPARED FOR</div>
-                    <div className="discovery-meta-value-bold">{proposal.preparedFor || '[Client Company Name]'}</div>
-                    <div className="discovery-meta-sub">{proposal.clientAttention || 'Attn: Project Sponsor / Sales Leadership'}</div>
-                    <div className="discovery-meta-sub">Document Ref: {proposal.proposalNumber || 'IGC-ibunify-07-2026'}</div>
-                    <div className="discovery-meta-sub">Date: {proposal.poDate ? proposal.poDate : (proposal.date ? proposal.date : '______________________')}</div>
-                  </div>
-
-
-                  <div className="discovery-meta-col">
-                    <div className="discovery-meta-heading">SERVICE PROVIDER</div>
-                    <div className="discovery-meta-value-bold">{proposal.company || 'ibunify (iGLOBUS Corporate Consulting)'}</div>
-                    <div className="discovery-meta-sub">{proposal.companyAddress || 'Office: Madhapur, Opp. Raheja Mindspace, Hyderabad'}</div>
-                    <div className="discovery-meta-sub">{formatPortalsText(proposal.portals)}</div>
-                    <div className="discovery-meta-sub">{proposal.contacts || 'Product Owner: Pavan Chandra Duddilla'}</div>
-                    <div className="discovery-meta-sub">{proposal.productLead || 'Product Lead: Ramya | Sohail'}</div>
-                  </div>
-                </div>
-
-                <div className="discovery-cover-footer-brand">
-                  <span>ibunify</span>
-                  <small>CRM BY IGLOBUS</small>
-                </div>
+        {poPages.map((pageChunk, pIdx) => {
+          const pageNum = 2 + pIdx;
+          return (
+            <div key={`po-page-${pageNum}`} className="preview-page-card">
+              <div className="preview-page-card-header">
+                <span>Page {pageNum} of {totalPoPages} · {pageChunk.isFirst ? 'PO Summary & Schedule' : 'PO Schedule (Continued)'}</span>
               </div>
-            </div>
-          </section>
-        </div>
+              <section className="discovery-content-paper po-content-paper">
+                <img
+                  src={SAMPLE_LETTERHEAD_BASE64}
+                  className="letterhead-bg-img"
+                  alt="Letterhead Background"
+                />
+                <div className="letterhead-content-wrap">
+                  <div className="discovery-p2-body">
+                    {!pageChunk.isFirst && (
+                      <div className="discovery-section-block" style={{ marginBottom: '10px', borderBottom: '1px solid #e2e8f0', paddingBottom: '6px' }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                          <h3 style={{ margin: 0, fontSize: '13px', fontWeight: '800', color: '#0f2b6e' }}>
+                            {stripHtml(proposal.proposalTitle || 'Purchase Order')} (Continued)
+                          </h3>
+                          <span style={{ fontSize: '11px', color: '#64748b' }}>
+                            PO No: {stripHtml(proposal.poNumber || 'PO-ibunify-2026-001')}
+                          </span>
+                        </div>
+                      </div>
+                    )}
 
-        {/* Page 2: PO Summary, Itemized Schedule & Dual Authorization */}
-        <div className="preview-page-card">
-          <div className="preview-page-card-header">
-            <span>Page 2 of 2 · PO Summary & Schedule</span>
-          </div>
-          <section className="discovery-content-paper po-content-paper">
-            <img
-              src={SAMPLE_LETTERHEAD_BASE64}
-              className="letterhead-bg-img"
-              alt="Letterhead Background"
-            />
-            <div className="letterhead-content-wrap">
-              <div className="discovery-p2-body">
-                {/* Section 1: Purchase Order Summary */}
-                <div className="discovery-section-block">
-                  <h2 className="discovery-section-title">1. PURCHASE ORDER SUMMARY</h2>
-                  <div style={{
-                    display: 'grid',
-                    gridTemplateColumns: '1fr 1fr',
-                    gap: '10px 24px',
-                    background: '#f8fafc',
-                    padding: '12px 16px',
-                    borderRadius: '6px',
-                    border: '1px solid #e2e8f0',
-                    fontSize: '12px'
-                  }}>
-                    <div>
-                      <span style={{ color: '#64748b' }}>PO Number: </span>
-                      <strong style={{ color: '#0f2b6e' }}>{proposal.poNumber || 'PO-ibunify-2026-001'}</strong>
+                    {pageChunk.isFirst && (
+                      <div className="discovery-section-block">
+                        <h2 className="discovery-section-title">1. PURCHASE ORDER SUMMARY</h2>
+                        <div style={{
+                          display: 'grid',
+                          gridTemplateColumns: '1fr 1fr',
+                          gap: '10px 24px',
+                          background: '#f8fafc',
+                          padding: '12px 16px',
+                          borderRadius: '6px',
+                          border: '1px solid #e2e8f0',
+                          fontSize: '12px'
+                        }}>
+                          <div>
+                            <span style={{ color: '#64748b' }}>PO Number: </span>
+                            <strong style={{ color: '#0f2b6e' }}>
+                              <EditableText value={proposal.poNumber} fallback="PO-ibunify-2026-001" onChange={onUpdateField ? (val) => onUpdateField('poNumber', val) : undefined} singleLine={true} style={{ display: 'inline-block' }} />
+                            </strong>
+                          </div>
+                          <div>
+                            <span style={{ color: '#64748b' }}>Payment Terms: </span>
+                            <strong style={{ color: '#0f2b6e' }}>
+                              <EditableText value={proposal.paymentTerms} fallback="NET 30" onChange={onUpdateField ? (val) => onUpdateField('paymentTerms', val) : undefined} singleLine={true} style={{ display: 'inline-block' }} />
+                            </strong>
+                          </div>
+                          <div>
+                            <span style={{ color: '#64748b' }}>PO Date: </span>
+                            <strong style={{ color: '#1e293b' }}>
+                              <EditableText value={proposal.poDate || proposal.date} fallback={onUpdateField ? '' : '________________________'} placeholder="[Enter PO Date]" onChange={onUpdateField ? (val) => onUpdateField('poDate', val) : undefined} singleLine={true} style={{ display: 'inline-block' }} />
+                            </strong>
+                          </div>
+                          <div>
+                            <span style={{ color: '#64748b' }}>Currency: </span>
+                            <strong style={{ color: '#1e293b' }}>
+                              <EditableText value={proposal.currency} fallback="INR (₹)" onChange={onUpdateField ? (val) => onUpdateField('currency', val) : undefined} singleLine={true} style={{ display: 'inline-block' }} />
+                            </strong>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="discovery-section-block" style={{ marginTop: pageChunk.isFirst ? '14px' : '0' }}>
+                      <h2 className="discovery-section-title">
+                        {pageChunk.isFirst ? '2. ITEMIZED ORDER SCHEDULE' : '2. ITEMIZED ORDER SCHEDULE (CONTINUED)'}
+                      </h2>
+                      <table className="discovery-pipeline-table" style={{ tableLayout: (proposal.customTableColumns || []).length > 0 ? 'auto' : 'fixed' }}>
+                        <thead>
+                          <tr>
+                            <th style={(proposal.customTableColumns || []).length > 0 ? undefined : { width: '42%' }}>ITEM DESCRIPTION</th>
+                            <th style={(proposal.customTableColumns || []).length > 0 ? { textAlign: 'center' } : { width: '18%', textAlign: 'center' }}>QTY / UNIT</th>
+                            <th style={(proposal.customTableColumns || []).length > 0 ? { textAlign: 'right' } : { width: '20%', textAlign: 'right' }}>UNIT PRICE (₹)</th>
+                            <th style={(proposal.customTableColumns || []).length > 0 ? { textAlign: 'right' } : { width: '20%', textAlign: 'right' }}>TOTAL AMOUNT (₹)</th>
+                            {(proposal.customTableColumns || []).map((col, cIdx) => (
+                              <th key={col.key}>
+                                <EditableText
+                                  value={col.label}
+                                  onChange={onUpdateProposal ? (val) => onUpdateProposal((prev) => ({
+                                    ...prev,
+                                    customTableColumns: (prev.customTableColumns || []).map((c, i) => i === cIdx ? { ...c, label: stripHtml(val) } : c)
+                                  })) : undefined}
+                                  singleLine={true}
+                                />
+                              </th>
+                            ))}
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {pageChunk.items.map((item, localIdx) => {
+                            const globalIdx = pageChunk.startIndex + localIdx;
+                            return (
+                              <tr key={item.id || globalIdx} className="interactive-inv-row">
+                                <td style={{ fontWeight: '600', color: '#1e293b' }}>
+                                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                    {onUpdateProposal && (
+                                      <button type="button" onClick={() => deletePoItem(globalIdx)} title="Delete item" style={{ border: 'none', background: 'transparent', color: '#ef4444', cursor: 'pointer', fontSize: '11px', padding: 0 }}>✕</button>
+                                    )}
+                                    <EditableText value={item.description} onChange={onUpdateProposal ? (val) => updatePoItem(globalIdx, 'description', val) : undefined} singleLine={true} />
+                                  </div>
+                                </td>
+                                <td style={{ textAlign: 'center', color: '#475569' }}>
+                                  <EditableText value={item.qtyUnit} onChange={onUpdateProposal ? (val) => updatePoItem(globalIdx, 'qtyUnit', val) : undefined} singleLine={true} />
+                                </td>
+                                <td style={{ textAlign: 'right', color: '#334155' }}>
+                                  <EditableText value={item.unitPrice} onChange={onUpdateProposal ? (val) => updatePoItem(globalIdx, 'unitPrice', val) : undefined} singleLine={true} />
+                                </td>
+                                <td style={{ textAlign: 'right', fontWeight: '700', color: '#0f2b6e' }}>
+                                  <EditableText value={item.totalAmount} onChange={onUpdateProposal ? (val) => updatePoItem(globalIdx, 'totalAmount', val) : undefined} singleLine={true} />
+                                </td>
+                                {(proposal.customTableColumns || []).map((col) => (
+                                  <td key={col.key}>
+                                    <EditableText value={item[col.key] || ''} placeholder="Enter value" onChange={onUpdateProposal ? (val) => updatePoItem(globalIdx, col.key, val) : undefined} singleLine={true} />
+                                  </td>
+                                ))}
+                              </tr>
+                            );
+                          })}
+                          {pageChunk.isLast && (
+                            <tr style={{ background: '#f0f7ff', borderTop: '2px solid #38b6ff' }}>
+                              <td colSpan="3" style={{ fontWeight: '800', color: '#0f2b6e', fontSize: '11.5px' }}>
+                                Total Initial Purchase Order Value (Excl. Taxes)
+                              </td>
+                              <td style={{ textAlign: 'right', fontWeight: '800', color: '#0f2b6e', fontSize: '12px' }}>
+                                <EditableText value={proposal.totalInitialPoValue} fallback="₹75,000 + Users" onChange={onUpdateField ? (val) => onUpdateField('totalInitialPoValue', val) : undefined} singleLine={true} />
+                              </td>
+                            </tr>
+                          )}
+                        </tbody>
+                      </table>
+                      {onUpdateProposal && pageChunk.isLast && (
+                        <div style={{ marginTop: '8px' }}>
+                          <button type="button" onClick={addPoItem} style={{ padding: '4px 10px', fontSize: '11.5px', fontWeight: 600, color: '#0284c7', background: '#f0f9ff', border: '1px dashed #0284c7', borderRadius: '4px', cursor: 'pointer' }}>
+                            + Add Order Item
+                          </button>
+                        </div>
+                      )}
                     </div>
-                    <div>
-                      <span style={{ color: '#64748b' }}>Payment Terms: </span>
-                      <strong style={{ color: '#0f2b6e' }}>{proposal.paymentTerms || 'NET 30'}</strong>
-                    </div>
-                    <div>
-                      <span style={{ color: '#64748b' }}>PO Date: </span>
-                      <strong style={{ color: '#1e293b' }}>{proposal.poDate ? proposal.poDate : (proposal.date ? proposal.date : '________________________')}</strong>
-                    </div>
-                    <div>
-                      <span style={{ color: '#64748b' }}>Currency: </span>
-                      <strong style={{ color: '#1e293b' }}>{proposal.currency || 'INR (₹)'}</strong>
-                    </div>
+
+                    {pageChunk.isLast && (
+                      <div className="discovery-section-block" style={{ marginTop: '14px' }}>
+                        <h2 className="discovery-section-title">3. AUTHORIZATION & APPROVAL</h2>
+                        <EditableSignoffGrid
+                          proposal={proposal}
+                          onUpdateField={onUpdateField}
+                          clientNameField="issuedByAuthorized"
+                          clientTitleField="issuedByDesignation"
+                          clientDateField="issuedByDate"
+                          providerNameField="acceptedByAuthorized"
+                          providerTitleField="acceptedByDesignation"
+                          providerDateField="acceptedByDate"
+                        />
+                      </div>
+                    )}
                   </div>
                 </div>
-
-                {/* Section 2: Itemized Order Schedule */}
-                <div className="discovery-section-block" style={{ marginTop: '14px' }}>
-                  <h2 className="discovery-section-title">2. ITEMIZED ORDER SCHEDULE</h2>
-                  <table className="discovery-pipeline-table">
-                    <thead>
-                      <tr>
-                        <th style={{ width: '42%' }}>ITEM DESCRIPTION</th>
-                        <th style={{ width: '18%', textAlign: 'center' }}>QTY / UNIT</th>
-                        <th style={{ width: '20%', textAlign: 'right' }}>UNIT PRICE (₹)</th>
-                        <th style={{ width: '20%', textAlign: 'right' }}>TOTAL AMOUNT (₹)</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {orderScheduleItems.map((item, idx) => (
-                        <tr key={item.id || idx}>
-                          <td style={{ fontWeight: '600', color: '#1e293b' }}>{item.description}</td>
-                          <td style={{ textAlign: 'center', color: '#475569' }}>{item.qtyUnit}</td>
-                          <td style={{ textAlign: 'right', color: '#334155' }}>{item.unitPrice}</td>
-                          <td style={{ textAlign: 'right', fontWeight: '700', color: '#0f2b6e' }}>{item.totalAmount}</td>
-                        </tr>
-                      ))}
-                      <tr style={{ background: '#f0f7ff', borderTop: '2px solid #38b6ff' }}>
-                        <td colSpan="3" style={{ fontWeight: '800', color: '#0f2b6e', fontSize: '11.5px' }}>
-                          Total Initial Purchase Order Value (Excl. Taxes)
-                        </td>
-                        <td style={{ textAlign: 'right', fontWeight: '800', color: '#0f2b6e', fontSize: '12px' }}>
-                          {proposal.totalInitialPoValue || '₹75,000 + Users'}
-                        </td>
-                      </tr>
-                    </tbody>
-                  </table>
-                </div>
-
-                {/* Section 3: Authorization & Approval */}
-                <div className="discovery-section-block" style={{ marginTop: '14px' }}>
-                  <h2 className="discovery-section-title">3. AUTHORIZATION & APPROVAL</h2>
-                  <div style={{ display: 'flex', gap: '16px', width: '100%', boxSizing: 'border-box', marginTop: '8px' }}>
-                    <div style={{ flex: 1, background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: '8px', padding: '12px 16px', boxSizing: 'border-box' }}>
-                      <div style={{ fontWeight: '700', color: '#0f2b6e', fontSize: '12px', marginBottom: '2px' }}>
-                        {proposal.clientSignatoryHeader || `ACCEPTED FOR: [${proposal.issuedByClient || proposal.preparedFor || 'CLIENT ENTERPRISE'}]`}
-                      </div>
-                      <div style={{ fontSize: '10.5px', color: '#64748b', marginBottom: '4px' }}>
-                        {proposal.clientSignatorySub || 'Authorized Signatory'}
-                      </div>
-                      <div style={{ height: '42px' }}></div>
-                      <div style={{ borderBottom: '1px dashed #cbd5e1', marginBottom: '8px' }}></div>
-                      <div className="sign-line" style={{ marginTop: '4px', fontSize: '11.5px', color: '#1e293b' }}>Name: {proposal.issuedByAuthorized || proposal.clientSignatoryName || '___________________________'}</div>
-                      <div className="sign-line" style={{ marginTop: '4px', fontSize: '11.5px', color: '#1e293b' }}>Title: {proposal.issuedByDesignation || proposal.clientSignatoryTitle || '____________________________'}</div>
-                      <div className="sign-date" style={{ marginTop: '4px', fontSize: '11px', color: '#1e293b' }}>Date: {proposal.issuedByDate ? proposal.issuedByDate : (proposal.clientSignDate ? proposal.clientSignDate : (proposal.date ? proposal.date : '____________________________'))}</div>
-                    </div>
-                    <div style={{ flex: 1, background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: '8px', padding: '12px 16px', boxSizing: 'border-box' }}>
-                      <div style={{ fontWeight: '700', color: '#0f2b6e', fontSize: '12px', marginBottom: '2px' }}>
-                        {proposal.providerSignatoryHeader || 'ACCEPTED FOR: ibunify (iGLOBUS)'}
-                      </div>
-                      <div style={{ fontSize: '10.5px', color: '#64748b', marginBottom: '4px' }}>
-                        {proposal.providerSignatorySub || 'Authorized Signatory'}
-                      </div>
-                      <div style={{ height: '42px' }}></div>
-                      <div style={{ borderBottom: '1px dashed #cbd5e1', marginBottom: '8px' }}></div>
-                      <div className="sign-line" style={{ marginTop: '4px', fontSize: '11.5px', color: '#1e293b' }}>Name: {proposal.acceptedByAuthorized || proposal.providerSignatoryName || 'Pavan Chandra Duddilla'}</div>
-                      <div className="sign-line" style={{ marginTop: '4px', fontSize: '11.5px', color: '#1e293b' }}>Title: {proposal.acceptedByDesignation || proposal.providerSignatoryTitle || 'Director'}</div>
-                      <div className="sign-date" style={{ marginTop: '4px', fontSize: '11px', color: '#1e293b' }}>Date: {proposal.acceptedByDate ? proposal.acceptedByDate : (proposal.providerSignDate ? proposal.providerSignDate : (proposal.date ? proposal.date : '____________________________'))}</div>
-                    </div>
-                  </div>
-                </div>
-              </div>
+              </section>
             </div>
-
-          </section>
-        </div>
+          );
+        })}
       </div>
     );
   }
@@ -2185,61 +2572,19 @@ export function ProposalPreview({ proposal: rawProposal, onUpdateField, onUpdate
 
     return (
       <div className="proposal-pages-container commercial-proposal-pages-container">
-        {/* PAGE 1: COVER PAGE */}
-        <div className="preview-page-card">
-          <div className="preview-page-card-header">
-            <span>Page 1 of 4 · Cover Page</span>
-          </div>
-          <section className="discovery-cover-paper custom-proposal-cover-paper">
-            <img
-              src={SAMPLE_LETTERHEAD_BASE64}
-              className="letterhead-bg-img"
-              alt="Letterhead Background"
-            />
-            <div className="letterhead-content-wrap">
-              <div className="cover-card-inner">
-
-
-                <div className="discovery-cover-main">
-                  <div className="discovery-badge-pill">
-                    {proposal.badge || 'STANDARD COMMERCIAL PROPOSAL & STATEMENT OF WORK'}
-                  </div>
-                  <h1 className="discovery-main-title">
-                    {proposal.proposalTitle || 'Unified CRM, Communication & AI Sales Automation'}
-                  </h1>
-                  {proposal.subtitle && (
-                    <div className="discovery-main-subtitle">
-                      {proposal.subtitle}
-                    </div>
-                  )}
-                  <p className="discovery-main-description">
-                    {proposal.description || proposal.descriptionText || 'One Platform. Every Connection. Endless Growth. Connecting Meta Ads, Google Ads, Portals, Cloud Telephony, WhatsApp Business, and Conversational AI into one cohesive operating rhythm.'}
-                  </p>
-                </div>
-
-                <div className="discovery-cover-bottom-meta">
-                  <div className="discovery-meta-col">
-                    <div className="discovery-meta-heading">PREPARED FOR</div>
-                    <div className="discovery-meta-value-bold">{proposal.preparedFor || '[Client Company Name]'}</div>
-                    <div className="discovery-meta-sub">{proposal.clientAttention || 'Attn: [Project Sponsor / Sales Leadership]'}</div>
-                    <div className="discovery-meta-sub">Engagement: {proposal.engagement || 'ibunify CRM & Automation Platform Deployment'}</div>
-                    <div className="discovery-meta-sub">Proposal Ref: {proposal.proposalNumber || 'IGC-ibunify-PROP-2026'}</div>
-                    <div className="discovery-meta-sub">SOW Ref: {proposal.sowNumber || 'IGC-ibunify-SOW-2026'}</div>
-                  </div>
-
-                  <div className="discovery-meta-col">
-                    <div className="discovery-meta-heading">SERVICE PROVIDER</div>
-                    <div className="discovery-meta-value-bold">{proposal.company || 'ibunify (iGLOBUS Corporate Consulting Pvt. Ltd.)'}</div>
-                    <div className="discovery-meta-sub">{proposal.companyAddress || 'Headquarters: Madhapur, Opp. Raheja Mindspace, Hyderabad'}</div>
-                    <div className="discovery-meta-sub">{formatPortalsText(proposal.portals)}</div>
-                    <div className="discovery-meta-sub">{proposal.contacts || 'Contacts: Rama Krishna (+91 78420 97496) | Sohail (+91 96032 70390)'}</div>
-                    <div className="discovery-meta-sub">{proposal.productLead || 'Product Lead: Ramyasree (+91 63005 61742)'}</div>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </section>
-        </div>
+        <EditableCoverPage
+          proposal={proposal}
+          onUpdateField={onUpdateField}
+          pageNumber={1}
+          totalPages={4}
+          paperClass="discovery-cover-paper custom-proposal-cover-paper"
+          defaultTitle="Unified CRM, Communication & AI Sales Automation"
+          defaultRef="IGC-ibunify-PROP-2026"
+          showBadge={true}
+          defaultBadge="STANDARD COMMERCIAL PROPOSAL & STATEMENT OF WORK"
+          showProposalMeta={true}
+          showFooterBrand={false}
+        />
         {/* PAGE 2: PART 1 - ABOUT PRODUCT & GRANULAR SERVICE BREAKDOWN */}
         <div className="preview-page-card">
           <div className="preview-page-card-header">
@@ -2258,22 +2603,35 @@ export function ProposalPreview({ proposal: rawProposal, onUpdateField, onUpdate
                 {/* Part 1 Header & Section 1 */}
                 <div className="discovery-section-block">
                   <div style={{ background: '#0f2b6e', color: '#ffffff', padding: '6px 12px', borderRadius: '4px', fontWeight: '800', fontSize: '13px', letterSpacing: '0.04em', textTransform: 'uppercase', marginBottom: '8px' }}>
-                    {proposal.part1Badge || 'PART 1: COMMERCIAL & TECHNICAL PROPOSAL'}
+                    <EditableText value={proposal.part1Badge} fallback="PART 1: COMMERCIAL & TECHNICAL PROPOSAL" onChange={onUpdateField ? (val) => onUpdateField('part1Badge', val) : undefined} singleLine={true} />
                   </div>
-                  <h2 className="discovery-section-title" style={{ fontSize: '13px', marginBottom: '4px' }}>
-                    {proposal.part1Title || '1. ABOUT PRODUCT & SERVICES: THE POWER OF UNIFICATION'}
-                  </h2>
+                  <EditableText
+                    as="h2"
+                    value={proposal.part1Title}
+                    fallback="1. ABOUT PRODUCT & SERVICES: THE POWER OF UNIFICATION"
+                    onChange={onUpdateField ? (val) => onUpdateField('part1Title', val) : undefined}
+                    className="discovery-section-title"
+                    style={{ fontSize: '13px', marginBottom: '4px' }}
+                    singleLine={true}
+                  />
                   <div className="discovery-section-text" style={{ marginBottom: '6px', fontSize: '11.5px', lineHeight: '1.45' }}>
-                    {proposal.part1Description !== undefined
-                      ? proposal.part1Description
-                      : 'ibunify is an enterprise-grade CRM, communication, and sales automation platform engineered by iGLOBUS Corporate Consulting. Built specifically for high-velocity sales and real estate operations, ibunify unifies multi-channel lead ingestion, cloud telephony, WhatsApp Business messaging, and AI conversational calling into a single operating rhythm.'}
+                    <EditableText
+                      value={proposal.part1Description}
+                      fallback="ibunify is an enterprise-grade CRM, communication, and sales automation platform engineered by iGLOBUS Corporate Consulting. Built specifically for high-velocity sales and real estate operations, ibunify unifies multi-channel lead ingestion, cloud telephony, WhatsApp Business messaging, and AI conversational calling into a single operating rhythm."
+                      onChange={onUpdateField ? (val) => onUpdateField('part1Description', val) : undefined}
+                    />
                   </div>
 
                   <div className="ctp-callout-box" style={{ margin: '6px 0', padding: '6px 10px', fontSize: '11.5px' }}>
-                    <strong>{proposal.designPrincipleLabel || 'Design Principle:'}</strong>{' '}
-                    {proposal.designPrincipleText !== undefined
-                      ? proposal.designPrincipleText
-                      : 'Connect the core before adding complexity. Ingest every lead, route every conversation instantly, automate follow-ups, and track conversions end-to-end.'}
+                    <strong>
+                      <EditableText value={proposal.designPrincipleLabel} fallback="Design Principle:" onChange={onUpdateField ? (val) => onUpdateField('designPrincipleLabel', val) : undefined} singleLine={true} style={{ display: 'inline-block' }} />
+                    </strong>{' '}
+                    <EditableText
+                      value={proposal.designPrincipleText}
+                      fallback="Connect the core before adding complexity. Ingest every lead, route every conversation instantly, automate follow-ups, and track conversions end-to-end."
+                      onChange={onUpdateField ? (val) => onUpdateField('designPrincipleText', val) : undefined}
+                      style={{ display: 'inline-block' }}
+                    />
                   </div>
 
                   <div className="ctp-metrics-grid" style={{ margin: '8px 0', gap: '8px' }}>
@@ -2326,28 +2684,89 @@ export function ProposalPreview({ proposal: rawProposal, onUpdateField, onUpdate
                 {/* Section 3: Overall Costing & Commercial Schedule */}
                 <div className="discovery-section-block">
                   <h2 className="discovery-section-title" style={{ fontSize: '14px', marginBottom: '6px' }}>3. OVERALL COSTING & COMMERCIAL SCHEDULE</h2>
-                  <table className="discovery-pipeline-table">
+                  <table className="discovery-pipeline-table" style={{ tableLayout: (proposal.customTableColumns || []).length > 0 ? 'auto' : 'fixed' }}>
                     <thead>
                       <tr>
-                        <th style={{ width: '32%', fontSize: '12px' }}>SERVICE COMPONENT</th>
-                        <th style={{ width: '44%', fontSize: '12px' }}>SCOPE & DELIVERABLES</th>
-                        <th style={{ width: '24%', textAlign: 'right', fontSize: '12px' }}>INVESTMENT (INR / ₹)</th>
+                        <th style={(proposal.customTableColumns || []).length > 0 ? { fontSize: '12px' } : { width: '32%', fontSize: '12px' }}>SERVICE COMPONENT</th>
+                        <th style={(proposal.customTableColumns || []).length > 0 ? { fontSize: '12px' } : { width: '44%', fontSize: '12px' }}>SCOPE & DELIVERABLES</th>
+                        <th style={(proposal.customTableColumns || []).length > 0 ? { textAlign: 'right', fontSize: '12px' } : { width: '24%', textAlign: 'right', fontSize: '12px' }}>INVESTMENT (INR / ₹)</th>
+                        {(proposal.customTableColumns || []).map((col, cIdx) => (
+                          <th key={col.key} style={{ fontSize: '12px' }}>
+                            <EditableText
+                              value={col.label}
+                              onChange={onUpdateProposal ? (val) => onUpdateProposal((prev) => ({
+                                ...prev,
+                                customTableColumns: (prev.customTableColumns || []).map((c, i) => i === cIdx ? { ...c, label: stripHtml(val) } : c)
+                              })) : undefined}
+                              singleLine={true}
+                            />
+                          </th>
+                        ))}
                       </tr>
                     </thead>
                     <tbody>
-                      {commercialScheduleItems.map((item) => (
-                        <tr key={item.id}>
-                          <td style={{ fontSize: '12px' }}><strong>{item.component}</strong></td>
-                          <td style={{ fontSize: '12px', color: '#475569' }}>{item.scope}</td>
-                          <td style={{ textAlign: 'right', fontWeight: '700', color: '#1e3a8a', fontSize: '12px' }}>{item.investment}</td>
+                      {commercialScheduleItems.map((item, cRowIdx) => (
+                        <tr key={item.id} className="interactive-inv-row">
+                          <td style={{ fontSize: '12px' }}>
+                            <strong>
+                              <EditableText
+                                value={item.component}
+                                onChange={onUpdateProposal ? (val) => onUpdateProposal((prev) => {
+                                  const list = [...(prev.commercialScheduleItems || rawCommercialItems)];
+                                  if (!list[cRowIdx]) return prev;
+                                  list[cRowIdx] = { ...list[cRowIdx], component: stripHtml(val) };
+                                  return { ...prev, commercialScheduleItems: list };
+                                }) : undefined}
+                                singleLine={true}
+                              />
+                            </strong>
+                          </td>
+                          <td style={{ fontSize: '12px', color: '#475569' }}>
+                            <EditableText
+                              value={item.scope}
+                              onChange={onUpdateProposal ? (val) => onUpdateProposal((prev) => {
+                                const list = [...(prev.commercialScheduleItems || rawCommercialItems)];
+                                if (!list[cRowIdx]) return prev;
+                                list[cRowIdx] = { ...list[cRowIdx], scope: stripHtml(val) };
+                                return { ...prev, commercialScheduleItems: list };
+                              }) : undefined}
+                            />
+                          </td>
+                          <td style={{ textAlign: 'right', fontWeight: '700', color: '#1e3a8a', fontSize: '12px' }}>
+                            <EditableText
+                              value={item.investment}
+                              onChange={onUpdateProposal ? (val) => onUpdateProposal((prev) => {
+                                const list = [...(prev.commercialScheduleItems || rawCommercialItems)];
+                                if (!list[cRowIdx]) return prev;
+                                list[cRowIdx] = { ...list[cRowIdx], investment: stripHtml(val) };
+                                return { ...prev, commercialScheduleItems: list };
+                              }) : undefined}
+                              singleLine={true}
+                            />
+                          </td>
+                          {(proposal.customTableColumns || []).map((col) => (
+                            <td key={col.key} style={{ fontSize: '12px' }}>
+                              <EditableText
+                                value={item[col.key] || ''}
+                                placeholder="Enter value"
+                                onChange={onUpdateProposal ? (val) => onUpdateProposal((prev) => {
+                                  const list = [...(prev.commercialScheduleItems || rawCommercialItems)];
+                                  if (!list[cRowIdx]) return prev;
+                                  list[cRowIdx] = { ...list[cRowIdx], [col.key]: stripHtml(val) };
+                                  return { ...prev, commercialScheduleItems: list };
+                                }) : undefined}
+                                singleLine={true}
+                              />
+                            </td>
+                          ))}
                         </tr>
                       ))}
                       <tr style={{ background: '#f0f7ff', borderTop: '2px solid #2563eb' }}>
-                        <td colSpan="2" style={{ fontWeight: '800', color: '#1e3a8a', padding: '6px 8px', fontSize: '12.5px' }}>
+                        <td colSpan={2 + (proposal.customTableColumns || []).length} style={{ fontWeight: '800', color: '#1e3a8a', padding: '6px 8px', fontSize: '12.5px' }}>
                           Base Activation Package Total (Excl. Consumption & Lic.)
                         </td>
                         <td style={{ textAlign: 'right', fontWeight: '800', color: '#1e3a8a', padding: '6px 8px', fontSize: '13px' }}>
-                          {proposal.basePackageTotal || '₹75,000 + Wallet / Lic.'}
+                          <EditableText value={proposal.basePackageTotal} fallback="₹75,000 + Wallet / Lic." onChange={onUpdateField ? (val) => onUpdateField('basePackageTotal', val) : undefined} singleLine={true} />
                         </td>
                       </tr>
                     </tbody>
@@ -2360,7 +2779,11 @@ export function ProposalPreview({ proposal: rawProposal, onUpdateField, onUpdate
                     PART 2: STATEMENT OF WORK (SOW)
                   </div>
                   <div className="ctp-callout-box" style={{ margin: '0 0 6px 0', padding: '6px 10px', fontSize: '12.5px', background: '#f8fafc', borderColor: '#cbd5e1', borderLeftColor: '#0f2b6e' }}>
-                    {proposal.sowPreamble || 'THIS STATEMENT OF WORK ("SOW") is effective as of [Effective Date], by and between iGLOBUS Corporate Consulting Private Limited ("Service Provider") and [Client Company Name] ("Client"), and defines the delivery terms and execution milestones for the ibunify platform.'}
+                    <EditableText
+                      value={proposal.sowPreamble}
+                      fallback='THIS STATEMENT OF WORK ("SOW") is effective as of [Effective Date], by and between iGLOBUS Corporate Consulting Private Limited ("Service Provider") and [Client Company Name] ("Client"), and defines the delivery terms and execution milestones for the ibunify platform.'
+                      onChange={onUpdateField ? (val) => onUpdateField('sowPreamble', val) : undefined}
+                    />
                   </div>
 
                   <h2 className="discovery-section-title" style={{ fontSize: '14px', marginBottom: '3px' }}>1. DESCRIPTION OF ASSIGNMENT & SCOPE OF WORK</h2>
@@ -2475,35 +2898,11 @@ export function ProposalPreview({ proposal: rawProposal, onUpdateField, onUpdate
                 {/* Section 6: Authorization & Sign-Off */}
                 <div className="discovery-section-block" style={{ marginTop: '4px' }}>
                   <h2 className="discovery-section-title" style={{ fontSize: '13.5px', marginBottom: '6px' }}>6. AUTHORIZATION & SIGN-OFF</h2>
-                  <div style={{ display: 'flex', gap: '14px', width: '100%', boxSizing: 'border-box' }}>
-                    <div style={{ flex: 1, background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: '6px', padding: '10px 14px', boxSizing: 'border-box' }}>
-                      <div style={{ fontWeight: '700', color: '#0f2b6e', fontSize: '13px', marginBottom: '2px' }}>
-                        {proposal.clientSignatoryHeader || 'FOR: [CLIENT COMPANY NAME]'}
-                      </div>
-                      <div style={{ fontSize: '11px', color: '#64748b', marginBottom: '2px' }}>
-                        {proposal.clientSignatorySub || 'Client Authorized Signatory'}
-                      </div>
-                      <div style={{ height: '32px' }}></div>
-                      <div style={{ borderBottom: '1px dashed #cbd5e1', marginBottom: '6px' }}></div>
-                      <div className="sign-line" style={{ fontSize: '11.5px', color: '#1e293b' }}>Name: {proposal.clientSignatoryName || '___________________________'}</div>
-                      <div className="sign-line" style={{ fontSize: '11.5px', color: '#1e293b' }}>Title: {proposal.clientSignatoryTitle || '____________________________'}</div>
-                      <div className="sign-date" style={{ fontSize: '11px', color: '#1e293b' }}>Date: {proposal.clientSignDate ? proposal.clientSignDate : (proposal.date ? proposal.date : '____________________________')}</div>
-                    </div>
-
-                    <div style={{ flex: 1, background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: '6px', padding: '10px 14px', boxSizing: 'border-box' }}>
-                      <div style={{ fontWeight: '700', color: '#0f2b6e', fontSize: '13px', marginBottom: '2px' }}>
-                        {proposal.providerSignatoryHeader || 'FOR: ibunify (iGLOBUS)'}
-                      </div>
-                      <div style={{ fontSize: '11px', color: '#64748b', marginBottom: '2px' }}>
-                        {proposal.providerSignatorySub || 'Service Provider Signatory'}
-                      </div>
-                      <div style={{ height: '32px' }}></div>
-                      <div style={{ borderBottom: '1px dashed #cbd5e1', marginBottom: '6px' }}></div>
-                      <div className="sign-line" style={{ fontSize: '11.5px', color: '#1e293b' }}>Name: {proposal.providerSignatoryName || 'Pavan Chandra Duddilla'}</div>
-                      <div className="sign-line" style={{ fontSize: '11.5px', color: '#1e293b' }}>Title: {proposal.providerSignatoryTitle || 'Director'}</div>
-                      <div className="sign-date" style={{ fontSize: '11px', color: '#1e293b' }}>Date: {proposal.providerSignDate ? proposal.providerSignDate : (proposal.date ? proposal.date : '____________________________')}</div>
-                    </div>
-                  </div>
+                  <EditableSignoffGrid
+                    proposal={proposal}
+                    onUpdateField={onUpdateField}
+                    compact={true}
+                  />
                 </div>
               </div>
             </div>
@@ -2517,7 +2916,7 @@ export function ProposalPreview({ proposal: rawProposal, onUpdateField, onUpdate
   const isHandover = proposal.documentType === 'handover';
 
   if (isHandover) {
-    const rawChecklistItems = proposal.handoverChecklistItems || [
+    const defaultChecklistItems = [
       {
         id: 'ho-item-1',
         component: 'CRM Pipeline',
@@ -2555,171 +2954,198 @@ export function ProposalPreview({ proposal: rawProposal, onUpdateField, onUpdate
         status: 'Delivered'
       }
     ];
+    const rawChecklistItems = proposal.handoverChecklistItems || defaultChecklistItems;
     const checklistItems = rawChecklistItems.filter(item => item && (item.component?.trim() || item.deliveredFeature?.trim() || item.feature?.trim()));
+    const hoPages = chunkArray(checklistItems, 6, 8);
+    const totalHoPages = 1 + hoPages.length;
+
+    const updateChecklistItem = (idx, field, val) => {
+      if (!onUpdateProposal) return;
+      onUpdateProposal((prev) => {
+        const list = [...(prev.handoverChecklistItems || defaultChecklistItems)];
+        if (!list[idx]) return prev;
+        list[idx] = { ...list[idx], [field]: stripHtml(val) };
+        return { ...prev, handoverChecklistItems: list };
+      });
+    };
+
+    const addChecklistItem = () => {
+      if (!onUpdateProposal) return;
+      onUpdateProposal((prev) => {
+        const list = [...(prev.handoverChecklistItems || defaultChecklistItems)];
+        list.push({
+          id: `ho-item-${Date.now()}`,
+          component: 'New Module',
+          deliveredFeature: 'Describe delivered feature',
+          status: 'Verified & Active'
+        });
+        return { ...prev, handoverChecklistItems: list };
+      });
+    };
+
+    const deleteChecklistItem = (idx) => {
+      if (!onUpdateProposal) return;
+      onUpdateProposal((prev) => ({
+        ...prev,
+        handoverChecklistItems: (prev.handoverChecklistItems || defaultChecklistItems).filter((_, i) => i !== idx)
+      }));
+    };
 
     return (
       <div className="handover-pages-container po-pages-container">
-        {/* PAGE 1: Handover Cover Page */}
-        <div className="preview-page-card">
-          <div className="preview-page-card-header">
-            <span>Page 1 of 2 · Cover Page</span>
-          </div>
-          <section className="discovery-cover-paper po-cover-paper">
-            <img
-              src={SAMPLE_LETTERHEAD_BASE64}
-              className="letterhead-bg-img"
-              alt="Letterhead Background"
-            />
-            <div className="letterhead-content-wrap">
-              <div className="cover-card-inner">
+        <EditableCoverPage
+          proposal={proposal}
+          onUpdateField={onUpdateField}
+          pageNumber={1}
+          totalPages={totalHoPages}
+          paperClass="discovery-cover-paper po-cover-paper"
+          defaultTitle="Project Delivery & Handover Sign-off"
+          defaultRef="IGC-ibunify-08-2026"
+          dateField="handoverDate"
+        />
 
-
-                <div className="discovery-cover-main">
-                  <h1 className="discovery-main-title">
-                    {proposal.proposalTitle || 'Project Delivery & Handover Sign-off'}
-                  </h1>
-                  <div className="discovery-main-subtitle">
-                    {proposal.subtitle || proposal.handoverSubtitle || 'ibunify CRM by iGLOBUS Corporate Consulting'}
-                  </div>
-                  <p className="discovery-main-description">
-                    {proposal.description || proposal.descriptionText || 'Official enterprise documentation for platform deployment, legal governance, and operational handover.'}
-                  </p>
-                </div>
-
-                <div className="discovery-cover-bottom-meta">
-                  <div className="discovery-meta-col">
-                    <div className="discovery-meta-heading">PREPARED FOR</div>
-                    <div className="discovery-meta-value-bold">{proposal.preparedFor || proposal.handoverClientOrg || '[Client Company Name]'}</div>
-                    <div className="discovery-meta-sub">{proposal.clientAttention || proposal.handoverClientLead || 'Attn: Project Sponsor / Sales Leadership'}</div>
-                    <div className="discovery-meta-sub">Document Ref: {proposal.proposalNumber || proposal.handoverRefNo || 'IGC-ibunify-08-2026'}</div>
-                    <div className="discovery-meta-sub">Date: {proposal.handoverDate ? proposal.handoverDate : (proposal.date ? proposal.date : '______________________')}</div>
-                  </div>
-
-
-                  <div className="discovery-meta-col">
-                    <div className="discovery-meta-heading">SERVICE PROVIDER</div>
-                    <div className="discovery-meta-value-bold">{proposal.company || proposal.handoverProvider || 'ibunify (iGLOBUS Corporate Consulting)'}</div>
-                    <div className="discovery-meta-sub">{proposal.companyAddress || 'Office: Madhapur, Opp. Raheja Mindspace, Hyderabad'}</div>
-                    <div className="discovery-meta-sub">{formatPortalsText(proposal.portals)}</div>
-                    <div className="discovery-meta-sub">{proposal.contacts || 'Product Owner: Pavan Chandra Duddilla'}</div>
-                    <div className="discovery-meta-sub">{proposal.productLead || 'Product Lead: Ramya | Sohail'}</div>
-                  </div>
-                </div>
-
-                <div className="discovery-cover-footer-brand">
-                  <span>ibunify</span>
-                  <small>CRM BY IGLOBUS</small>
-                </div>
+        {hoPages.map((pageChunk, pIdx) => {
+          const pageNum = 2 + pIdx;
+          return (
+            <div key={`ho-page-${pageNum}`} className="preview-page-card">
+              <div className="preview-page-card-header">
+                <span>Page {pageNum} of {totalHoPages} · {pageChunk.isFirst ? 'Handover Checklist & Acceptance' : 'Handover Checklist (Continued)'}</span>
               </div>
-            </div>
-          </section>
-        </div>
+              <section className="discovery-content-paper po-content-paper">
+                <img
+                  src={SAMPLE_LETTERHEAD_BASE64}
+                  className="letterhead-bg-img"
+                  alt="Letterhead Background"
+                />
+                <div className="letterhead-content-wrap">
+                  <div className="discovery-p2-body">
+                    {!pageChunk.isFirst && (
+                      <div className="discovery-section-block" style={{ marginBottom: '10px', borderBottom: '1px solid #e2e8f0', paddingBottom: '6px' }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                          <h3 style={{ margin: 0, fontSize: '13px', fontWeight: '800', color: '#0f2b6e' }}>
+                            {stripHtml(proposal.proposalTitle || 'Project Delivery & Handover Sign-off')} (Continued)
+                          </h3>
+                          <span style={{ fontSize: '11px', color: '#64748b' }}>
+                            Doc Ref: {stripHtml(proposal.proposalNumber || 'IGC-ibunify-08-2026')}
+                          </span>
+                        </div>
+                      </div>
+                    )}
 
-        {/* PAGE 2: Handover Checklist & Formal Sign-off Matrix */}
-        <div className="preview-page-card">
-          <div className="preview-page-card-header">
-            <span>Page 2 of 2 · Handover Checklist & Acceptance</span>
-          </div>
-          <section className="discovery-content-paper po-content-paper">
-            <img
-              src={SAMPLE_LETTERHEAD_BASE64}
-              className="letterhead-bg-img"
-              alt="Letterhead Background"
-            />
-            <div className="letterhead-content-wrap">
-              <div className="discovery-p2-body">
-                {/* Section 1: Delivery Scope Verification */}
-                <div className="discovery-section-block">
-                  <h2 className="discovery-section-title">1. DELIVERY SCOPE VERIFICATION</h2>
-                  <div style={{
-                    background: '#f8fafc',
-                    padding: '12px 16px',
-                    borderRadius: '6px',
-                    border: '1px solid #e2e8f0',
-                    fontSize: '12px',
-                    lineHeight: '1.6',
-                    color: '#334155'
-                  }}>
-                    {proposal.handoverScopeText || proposal.scopeVerificationText || 'This Delivery & Handover Document certifies that the implementation, configuration, user acceptance testing (UAT), and operational enablement of the ibunify CRM Enterprise Suite have been completed in accordance with the agreed Statement of Work (SOW).'}
+                    {pageChunk.isFirst && (
+                      <div className="discovery-section-block">
+                        <h2 className="discovery-section-title">1. DELIVERY SCOPE VERIFICATION</h2>
+                        <div style={{
+                          background: '#f8fafc',
+                          padding: '12px 16px',
+                          borderRadius: '6px',
+                          border: '1px solid #e2e8f0',
+                          fontSize: '12px',
+                          lineHeight: '1.6',
+                          color: '#334155'
+                        }}>
+                          <EditableText
+                            value={proposal.handoverScopeText || proposal.scopeVerificationText}
+                            fallback="This Delivery & Handover Document certifies that the implementation, configuration, user acceptance testing (UAT), and operational enablement of the ibunify CRM Enterprise Suite have been completed in accordance with the agreed Statement of Work (SOW)."
+                            onChange={onUpdateField ? (val) => onUpdateField('handoverScopeText', val) : undefined}
+                          />
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="discovery-section-block" style={{ marginTop: pageChunk.isFirst ? '14px' : '0' }}>
+                      <h2 className="discovery-section-title">
+                        {pageChunk.isFirst ? '2. HANDOVER CHECKLIST & VERIFICATION' : '2. HANDOVER CHECKLIST & VERIFICATION (CONTINUED)'}
+                      </h2>
+                      <table className="discovery-pipeline-table" style={{ tableLayout: (proposal.customTableColumns || []).length > 0 ? 'auto' : 'fixed' }}>
+                        <thead>
+                          <tr>
+                            <th style={(proposal.customTableColumns || []).length > 0 ? undefined : { width: '28%' }}>COMPONENT</th>
+                            <th style={(proposal.customTableColumns || []).length > 0 ? undefined : { width: '52%' }}>DELIVERED FEATURE</th>
+                            <th style={(proposal.customTableColumns || []).length > 0 ? { textAlign: 'center' } : { width: '20%', textAlign: 'center' }}>STATUS</th>
+                            {(proposal.customTableColumns || []).map((col, cIdx) => (
+                              <th key={col.key}>
+                                <EditableText
+                                  value={col.label}
+                                  onChange={onUpdateProposal ? (val) => onUpdateProposal((prev) => ({
+                                    ...prev,
+                                    customTableColumns: (prev.customTableColumns || []).map((c, i) => i === cIdx ? { ...c, label: stripHtml(val) } : c)
+                                  })) : undefined}
+                                  singleLine={true}
+                                />
+                              </th>
+                            ))}
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {pageChunk.items.map((item, localIdx) => {
+                            const globalIdx = pageChunk.startIndex + localIdx;
+                            return (
+                              <tr key={item.id || globalIdx} className="interactive-inv-row">
+                                <td style={{ fontWeight: '700', color: '#0f2b6e', verticalAlign: 'top' }}>
+                                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                    {onUpdateProposal && (
+                                      <button type="button" onClick={() => deleteChecklistItem(globalIdx)} title="Delete item" style={{ border: 'none', background: 'transparent', color: '#ef4444', cursor: 'pointer', fontSize: '11px', padding: 0 }}>✕</button>
+                                    )}
+                                    <EditableText value={item.component} onChange={onUpdateProposal ? (val) => updateChecklistItem(globalIdx, 'component', val) : undefined} singleLine={true} />
+                                  </div>
+                                </td>
+                                <td style={{ color: '#334155', verticalAlign: 'top' }}>
+                                  <EditableText value={item.deliveredFeature || item.feature} onChange={onUpdateProposal ? (val) => updateChecklistItem(globalIdx, 'deliveredFeature', val) : undefined} />
+                                </td>
+                                <td style={{ textAlign: 'center', verticalAlign: 'middle' }}>
+                                  <span style={{
+                                    display: 'inline-block',
+                                    background: '#dcfce7',
+                                    color: '#15803d',
+                                    padding: '3px 8px',
+                                    borderRadius: '4px',
+                                    fontWeight: '700',
+                                    fontSize: '10.5px'
+                                  }}>
+                                    <EditableText value={item.status} fallback="Verified & Active" onChange={onUpdateProposal ? (val) => updateChecklistItem(globalIdx, 'status', val) : undefined} singleLine={true} />
+                                  </span>
+                                </td>
+                                {(proposal.customTableColumns || []).map((col) => (
+                                  <td key={col.key}>
+                                    <EditableText value={item[col.key] || ''} placeholder="Enter value" onChange={onUpdateProposal ? (val) => updateChecklistItem(globalIdx, col.key, val) : undefined} singleLine={true} />
+                                  </td>
+                                ))}
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                      {onUpdateProposal && pageChunk.isLast && (
+                        <div style={{ marginTop: '8px' }}>
+                          <button type="button" onClick={addChecklistItem} style={{ padding: '4px 10px', fontSize: '11.5px', fontWeight: 600, color: '#0284c7', background: '#f0f9ff', border: '1px dashed #0284c7', borderRadius: '4px', cursor: 'pointer' }}>
+                            + Add Checklist Item
+                          </button>
+                        </div>
+                      )}
+                    </div>
+
+                    {pageChunk.isLast && (
+                      <div className="discovery-section-block" style={{ marginTop: '14px' }}>
+                        <h2 className="discovery-section-title">3. FORMAL DELIVERY ACCEPTANCE</h2>
+                        <EditableSignoffGrid
+                          proposal={proposal}
+                          onUpdateField={onUpdateField}
+                          clientNameField="handoverAcceptClientName"
+                          clientTitleField="handoverAcceptClientTitle"
+                          clientDateField="handoverAcceptClientDate"
+                          providerNameField="handoverDeliveredLeadName"
+                          providerTitleField="handoverDeliveredLeadTitle"
+                          providerDateField="handoverDeliveredLeadDate"
+                        />
+                      </div>
+                    )}
                   </div>
                 </div>
-
-                {/* Section 2: Handover Checklist & Verification */}
-                <div className="discovery-section-block" style={{ marginTop: '14px' }}>
-                  <h2 className="discovery-section-title">2. HANDOVER CHECKLIST & VERIFICATION</h2>
-                  <table className="discovery-pipeline-table">
-                    <thead>
-                      <tr>
-                        <th style={{ width: '28%' }}>COMPONENT</th>
-                        <th style={{ width: '52%' }}>DELIVERED FEATURE</th>
-                        <th style={{ width: '20%', textAlign: 'center' }}>STATUS</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {checklistItems.map((item, idx) => (
-                        <tr key={item.id || idx}>
-                          <td style={{ fontWeight: '700', color: '#0f2b6e', verticalAlign: 'top' }}>
-                            {item.component}
-                          </td>
-                          <td style={{ color: '#334155', verticalAlign: 'top' }}>
-                            {item.deliveredFeature || item.feature}
-                          </td>
-                          <td style={{ textAlign: 'center', verticalAlign: 'middle' }}>
-                            <span style={{
-                              display: 'inline-block',
-                              background: '#dcfce7',
-                              color: '#15803d',
-                              padding: '3px 8px',
-                              borderRadius: '4px',
-                              fontWeight: '700',
-                              fontSize: '10.5px'
-                            }}>
-                              {item.status || 'Verified & Active'}
-                            </span>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-
-                {/* Section 3: Formal Delivery Acceptance */}
-                <div className="discovery-section-block" style={{ marginTop: '14px' }}>
-                  <h2 className="discovery-section-title">3. FORMAL DELIVERY ACCEPTANCE</h2>
-                  <div style={{ display: 'flex', gap: '16px', width: '100%', boxSizing: 'border-box', marginTop: '8px' }}>
-                    <div style={{ flex: 1, background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: '8px', padding: '12px 16px', boxSizing: 'border-box' }}>
-                      <div style={{ fontWeight: '700', color: '#0f2b6e', fontSize: '12px', marginBottom: '2px' }}>
-                        {proposal.clientSignatoryHeader || `ACCEPTED FOR: [${proposal.handoverAcceptClientOrg || proposal.preparedFor || 'CLIENT ENTERPRISE'}]`}
-                      </div>
-                      <div style={{ fontSize: '10.5px', color: '#64748b', marginBottom: '4px' }}>
-                        {proposal.clientSignatorySub || 'Authorized Signatory'}
-                      </div>
-                      <div style={{ height: '42px' }}></div>
-                      <div style={{ borderBottom: '1px dashed #cbd5e1', marginBottom: '8px' }}></div>
-                      <div className="sign-line" style={{ marginTop: '4px', fontSize: '11.5px', color: '#1e293b' }}>Name: {proposal.handoverAcceptClientName || proposal.clientSignatoryName || proposal.clientAttention || '___________________________'}</div>
-                      <div className="sign-line" style={{ marginTop: '4px', fontSize: '11.5px', color: '#1e293b' }}>Title: {proposal.handoverAcceptClientTitle || proposal.clientSignatoryTitle || '____________________________'}</div>
-                      <div className="sign-date" style={{ marginTop: '4px', fontSize: '11px', color: '#1e293b' }}>Date: {proposal.handoverAcceptClientDate ? proposal.handoverAcceptClientDate : (proposal.clientSignDate ? proposal.clientSignDate : (proposal.date ? proposal.date : '____________________________'))}</div>
-                    </div>
-                    <div style={{ flex: 1, background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: '8px', padding: '12px 16px', boxSizing: 'border-box' }}>
-                      <div style={{ fontWeight: '700', color: '#0f2b6e', fontSize: '12px', marginBottom: '2px' }}>
-                        {proposal.providerSignatoryHeader || 'ACCEPTED FOR: ibunify (iGLOBUS)'}
-                      </div>
-                      <div style={{ fontSize: '10.5px', color: '#64748b', marginBottom: '4px' }}>
-                        {proposal.providerSignatorySub || 'Authorized Signatory'}
-                      </div>
-                      <div style={{ height: '42px' }}></div>
-                      <div style={{ borderBottom: '1px dashed #cbd5e1', marginBottom: '8px' }}></div>
-                      <div className="sign-line" style={{ marginTop: '4px', fontSize: '11.5px', color: '#1e293b' }}>Name: {proposal.handoverDeliveredLeadName || proposal.providerSignatoryName || 'Pavan Chandra Duddilla'}</div>
-                      <div className="sign-line" style={{ marginTop: '4px', fontSize: '11.5px', color: '#1e293b' }}>Title: {proposal.handoverDeliveredLeadTitle || proposal.providerSignatoryTitle || 'Director'}</div>
-                      <div className="sign-date" style={{ marginTop: '4px', fontSize: '11px', color: '#1e293b' }}>Date: {proposal.handoverDeliveredLeadDate ? proposal.handoverDeliveredLeadDate : (proposal.providerSignDate ? proposal.providerSignDate : (proposal.date ? proposal.date : '____________________________'))}</div>
-                    </div>
-                  </div>
-                </div>
-              </div>
+              </section>
             </div>
-
-          </section>
-        </div>
+          );
+        })}
       </div>
     );
   }
@@ -2727,71 +3153,36 @@ export function ProposalPreview({ proposal: rawProposal, onUpdateField, onUpdate
   const isClosure = proposal.documentType === 'closure';
 
   if (isClosure) {
-    const rawMetrics = proposal.operationalMetrics || [
+    const defaultMetrics = [
       { id: 'm1', value: '100%', label: 'REQUIREMENTS DELIVERED' },
       { id: 'm2', value: '100%', label: 'UAT SIGN-OFF' },
       { id: 'm3', value: '< 1 Min', label: 'AVG. RESPONSE TIME' },
       { id: 'm4', value: '24/7', label: 'SUPPORT ACTIVE' }
     ];
+    const rawMetrics = proposal.operationalMetrics || defaultMetrics;
     const metrics = rawMetrics.filter(m => m && (m.value?.trim() || m.label?.trim()));
+
+    const updateMetric = (idx, field, val) => {
+      if (!onUpdateProposal) return;
+      onUpdateProposal((prev) => {
+        const list = [...(prev.operationalMetrics || defaultMetrics)];
+        if (!list[idx]) return prev;
+        list[idx] = { ...list[idx], [field]: stripHtml(val) };
+        return { ...prev, operationalMetrics: list };
+      });
+    };
 
     return (
       <div className="closure-pages-container po-pages-container">
-        {/* PAGE 1: Closure Cover Page */}
-        <div className="preview-page-card">
-          <div className="preview-page-card-header">
-            <span>Page 1 of 2 · Cover Page</span>
-          </div>
-          <section className="discovery-cover-paper po-cover-paper">
-            <img
-              src={SAMPLE_LETTERHEAD_BASE64}
-              className="letterhead-bg-img"
-              alt="Letterhead Background"
-            />
-            <div className="letterhead-content-wrap">
-              <div className="cover-card-inner">
-
-
-                <div className="discovery-cover-main">
-                  <h1 className="discovery-main-title">
-                    {proposal.proposalTitle || 'Project Closure & Hypercare Transition'}
-                  </h1>
-                  <div className="discovery-main-subtitle">
-                    {proposal.subtitle || 'ibunify CRM by iGLOBUS Corporate Consulting'}
-                  </div>
-                  <p className="discovery-main-description">
-                    {proposal.description || proposal.descriptionText || 'Official enterprise documentation for platform deployment, legal governance, and operational handover.'}
-                  </p>
-                </div>
-
-                <div className="discovery-cover-bottom-meta">
-                  <div className="discovery-meta-col">
-                    <div className="discovery-meta-heading">PREPARED FOR</div>
-                    <div className="discovery-meta-value-bold">{proposal.preparedFor || '[Client Company Name]'}</div>
-                    <div className="discovery-meta-sub">{proposal.clientAttention || 'Attn: Project Sponsor / Sales Leadership'}</div>
-                    <div className="discovery-meta-sub">Document Ref: {proposal.proposalNumber || 'IGC-ibunify-09-2026'}</div>
-                    <div className="discovery-meta-sub">Date: {proposal.date ? proposal.date : '______________________'}</div>
-                  </div>
-
-
-                  <div className="discovery-meta-col">
-                    <div className="discovery-meta-heading">SERVICE PROVIDER</div>
-                    <div className="discovery-meta-value-bold">{proposal.company || 'ibunify (iGLOBUS Corporate Consulting)'}</div>
-                    <div className="discovery-meta-sub">{proposal.companyAddress || 'Office: Madhapur, Opp. Raheja Mindspace, Hyderabad'}</div>
-                    <div className="discovery-meta-sub">{formatPortalsText(proposal.portals)}</div>
-                    <div className="discovery-meta-sub">{proposal.contacts || 'Product Owner: Pavan Chandra Duddilla'}</div>
-                    <div className="discovery-meta-sub">{proposal.productLead || 'Product Lead: Ramya | Sohail'}</div>
-                  </div>
-                </div>
-
-                <div className="discovery-cover-footer-brand">
-                  <span>ibunify</span>
-                  <small>CRM BY IGLOBUS</small>
-                </div>
-              </div>
-            </div>
-          </section>
-        </div>
+        <EditableCoverPage
+          proposal={proposal}
+          onUpdateField={onUpdateField}
+          pageNumber={1}
+          totalPages={2}
+          paperClass="discovery-cover-paper po-cover-paper"
+          defaultTitle="Project Closure & Hypercare Transition"
+          defaultRef="IGC-ibunify-09-2026"
+        />
 
         {/* PAGE 2: Metrics, Transition & Mutual Sign-Off */}
         <div className="preview-page-card">
@@ -2818,7 +3209,11 @@ export function ProposalPreview({ proposal: rawProposal, onUpdateField, onUpdate
                     lineHeight: '1.6',
                     color: '#334155'
                   }}>
-                    {proposal.formalClosureStatement || `This Project Closure Certificate formally confirms that the Phase-I deployment of the ibunify CRM Platform for ${proposal.preparedFor || '[Client Company Name]'} is complete and operational.`}
+                    <EditableText
+                      value={proposal.formalClosureStatement}
+                      fallback={`This Project Closure Certificate formally confirms that the Phase-I deployment of the ibunify CRM Platform for ${proposal.preparedFor || '[Client Company Name]'} is complete and operational.`}
+                      onChange={onUpdateField ? (val) => onUpdateField('formalClosureStatement', val) : undefined}
+                    />
                   </div>
                 </div>
 
@@ -2841,10 +3236,10 @@ export function ProposalPreview({ proposal: rawProposal, onUpdateField, onUpdate
                         padding: '0 6px'
                       }}>
                         <div style={{ fontSize: '24px', fontWeight: '800', color: '#0284c7', marginBottom: '4px', letterSpacing: '-0.02em' }}>
-                          {m.value}
+                          <EditableText value={m.value} onChange={onUpdateProposal ? (val) => updateMetric(idx, 'value', val) : undefined} singleLine={true} />
                         </div>
                         <div style={{ fontSize: '10px', fontWeight: '700', color: '#475569', letterSpacing: '0.04em', textTransform: 'uppercase' }}>
-                          {m.label}
+                          <EditableText value={m.label} onChange={onUpdateProposal ? (val) => updateMetric(idx, 'label', val) : undefined} singleLine={true} />
                         </div>
                       </div>
                     ))}
@@ -2864,14 +3259,32 @@ export function ProposalPreview({ proposal: rawProposal, onUpdateField, onUpdate
                     color: '#334155'
                   }}>
                     <p style={{ margin: '0 0 8px 0' }}>
-                      {proposal.supportTransitionText || 'The project is transitioned from the Implementation Engineering Team to the Customer Success & Managed Support Practice under the SLA terms.'}
+                      <EditableText
+                        value={proposal.supportTransitionText}
+                        fallback="The project is transitioned from the Implementation Engineering Team to the Customer Success & Managed Support Practice under the SLA terms."
+                        onChange={onUpdateField ? (val) => onUpdateField('supportTransitionText', val) : undefined}
+                      />
                     </p>
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', fontSize: '11.5px', color: '#1e293b' }}>
                       <div>
-                        • <strong>Support Email:</strong> {proposal.supportEmail || 'support@ibunify.com | Contact@iglobuscc.com'}
+                        • <strong>Support Email:</strong>{' '}
+                        <EditableText
+                          value={proposal.supportEmail}
+                          fallback="support@ibunify.com | Contact@iglobuscc.com"
+                          onChange={onUpdateField ? (val) => onUpdateField('supportEmail', val) : undefined}
+                          singleLine={true}
+                          style={{ display: 'inline-block' }}
+                        />
                       </div>
                       <div>
-                        • <strong>Dedicated Success Manager:</strong> {proposal.dedicatedSuccessManager || 'Ramyasree (ramyasree@iglobuscc.com)'}
+                        • <strong>Dedicated Success Manager:</strong>{' '}
+                        <EditableText
+                          value={proposal.dedicatedSuccessManager}
+                          fallback="Ramyasree (ramyasree@iglobuscc.com)"
+                          onChange={onUpdateField ? (val) => onUpdateField('dedicatedSuccessManager', val) : undefined}
+                          singleLine={true}
+                          style={{ display: 'inline-block' }}
+                        />
                       </div>
                     </div>
                   </div>
@@ -2880,34 +3293,10 @@ export function ProposalPreview({ proposal: rawProposal, onUpdateField, onUpdate
                 {/* Section 4: Mutual Final Project Sign-off */}
                 <div className="discovery-section-block" style={{ marginTop: '14px' }}>
                   <h2 className="discovery-section-title">4. MUTUAL FINAL PROJECT SIGN-OFF</h2>
-                  <div style={{ display: 'flex', gap: '16px', width: '100%', boxSizing: 'border-box', marginTop: '8px' }}>
-                    <div style={{ flex: 1, background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: '8px', padding: '12px 16px', boxSizing: 'border-box' }}>
-                      <div style={{ fontWeight: '700', color: '#0f2b6e', fontSize: '12px', marginBottom: '2px' }}>
-                        {proposal.clientSignatoryHeader || `ACCEPTED FOR: [${proposal.preparedFor || 'CLIENT ENTERPRISE'}]`}
-                      </div>
-                      <div style={{ fontSize: '10.5px', color: '#64748b', marginBottom: '4px' }}>
-                        {proposal.clientSignatorySub || 'Authorized Signatory'}
-                      </div>
-                      <div style={{ height: '42px' }}></div>
-                      <div style={{ borderBottom: '1px dashed #cbd5e1', marginBottom: '8px' }}></div>
-                      <div className="sign-line" style={{ marginTop: '4px', fontSize: '11.5px', color: '#1e293b' }}>Name: {proposal.clientSignatoryName || proposal.clientAttention || '___________________________'}</div>
-                      <div className="sign-line" style={{ marginTop: '4px', fontSize: '11.5px', color: '#1e293b' }}>Title: {proposal.clientSignatoryTitle || '____________________________'}</div>
-                      <div className="sign-date" style={{ marginTop: '4px', fontSize: '11px', color: '#1e293b' }}>Date: {proposal.clientSignDate ? proposal.clientSignDate : (proposal.date ? proposal.date : '____________________________')}</div>
-                    </div>
-                    <div style={{ flex: 1, background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: '8px', padding: '12px 16px', boxSizing: 'border-box' }}>
-                      <div style={{ fontWeight: '700', color: '#0f2b6e', fontSize: '12px', marginBottom: '2px' }}>
-                        {proposal.providerSignatoryHeader || 'ACCEPTED FOR: ibunify (iGLOBUS)'}
-                      </div>
-                      <div style={{ fontSize: '10.5px', color: '#64748b', marginBottom: '4px' }}>
-                        {proposal.providerSignatorySub || 'Authorized Signatory'}
-                      </div>
-                      <div style={{ height: '42px' }}></div>
-                      <div style={{ borderBottom: '1px dashed #cbd5e1', marginBottom: '8px' }}></div>
-                      <div className="sign-line" style={{ marginTop: '4px', fontSize: '11.5px', color: '#1e293b' }}>Name: {proposal.providerSignatoryName || 'Pavan Chandra Duddilla'}</div>
-                      <div className="sign-line" style={{ marginTop: '4px', fontSize: '11.5px', color: '#1e293b' }}>Title: {proposal.providerSignatoryTitle || 'Director'}</div>
-                      <div className="sign-date" style={{ marginTop: '4px', fontSize: '11px', color: '#1e293b' }}>Date: {proposal.providerSignDate ? proposal.providerSignDate : (proposal.date ? proposal.date : '____________________________')}</div>
-                    </div>
-                  </div>
+                  <EditableSignoffGrid
+                    proposal={proposal}
+                    onUpdateField={onUpdateField}
+                  />
                 </div>
               </div>
             </div>
@@ -3086,61 +3475,20 @@ export function ProposalPreview({ proposal: rawProposal, onUpdateField, onUpdate
 
   return (
     <div className="proposal-pages-container custom-proposal-pages-container">
-      {/* PAGE 1: COVER PAGE */}
-      <div className="preview-page-card">
-        <div className="preview-page-card-header">
-          <span>Page 1 of 3 · Cover Page</span>
-        </div>
-        <section className="discovery-cover-paper custom-proposal-cover-paper">
-          <img
-            src={SAMPLE_LETTERHEAD_BASE64}
-            className="letterhead-bg-img"
-            alt="Letterhead Background"
-          />
-          <div className="letterhead-content-wrap">
-            <div className="cover-card-inner">
-
-
-              <div className="discovery-cover-main">
-                <div className="discovery-badge-pill">
-                  {proposal.badge || 'SPECIALIZED COMMERCIAL & TECHNICAL PROPOSAL'}
-                </div>
-                <h1 className="discovery-main-title">
-                  {proposal.proposalTitle || 'Unified CRM, Communication & AI Sales Automation'}
-                </h1>
-                {proposal.subtitle && (
-                  <div className="discovery-main-subtitle">
-                    {proposal.subtitle}
-                  </div>
-                )}
-                <p className="discovery-main-description">
-                  {proposal.description || proposal.descriptionText || 'One Platform. Every Connection. Endless Growth. Connecting Meta Ads, Google Ads, Portals, Cloud Telephony, WhatsApp Business, and Conversational AI into one cohesive pipeline.'}
-                </p>
-              </div>
-
-              <div className="discovery-cover-bottom-meta">
-                <div className="discovery-meta-col">
-                  <div className="discovery-meta-heading">PROPOSAL PREPARED FOR</div>
-                  <div className="discovery-meta-value-bold">{proposal.preparedFor || '[Client Enterprise / Jayabheri Group]'}</div>
-                  <div className="discovery-meta-sub">{proposal.clientAttention || 'Attn: Project Sponsor / Sales Leadership'}</div>
-                  <div className="discovery-meta-sub">Engagement: {proposal.engagement || 'ibunify Platform & Integrated Services Deployment'}</div>
-                  <div className="discovery-meta-sub">Proposal Ref: {proposal.proposalNumber || 'IGC-ibunify-2026-088'}</div>
-                  <div className="discovery-meta-sub">Date: {proposal.date ? proposal.date : '______________________'}</div>
-                </div>
-
-                <div className="discovery-meta-col">
-                  <div className="discovery-meta-heading">SERVICE PROVIDER</div>
-                  <div className="discovery-meta-value-bold">{proposal.preparedBy || proposal.company || 'ibunify (iGLOBUS Corporate Consulting)'}</div>
-                  <div className="discovery-meta-sub">{proposal.companyAddress || 'Office: Madhapur, Opp. Raheja Mindspace, Hyderabad'}</div>
-                  <div className="discovery-meta-sub">{formatPortalsText(proposal.portals)}</div>
-                  <div className="discovery-meta-sub">{proposal.contacts || 'Product Owner: Pavan Chandra Duddilla'}</div>
-                  <div className="discovery-meta-sub">{proposal.productLead || 'Product Lead: Ramya | Sohail'}</div>
-                </div>
-              </div>
-            </div>
-          </div>
-        </section>
-      </div>
+      <EditableCoverPage
+        proposal={proposal}
+        onUpdateField={onUpdateField}
+        pageNumber={1}
+        totalPages={3}
+        paperClass="discovery-cover-paper custom-proposal-cover-paper"
+        defaultTitle="Unified CRM, Communication & AI Sales Automation"
+        defaultRef="IGC-ibunify-2026-088"
+        showBadge={true}
+        defaultBadge="SPECIALIZED COMMERCIAL & TECHNICAL PROPOSAL"
+        showProposalMeta={true}
+        showFooterBrand={false}
+        preparedForHeading="PROPOSAL PREPARED FOR"
+      />
 
       {/* PAGE 2: SCOPE & COSTING */}
       <div className="preview-page-card">
@@ -3318,28 +3666,89 @@ export function ProposalPreview({ proposal: rawProposal, onUpdateField, onUpdate
               {/* Section 5: Overall Commercial Investment Schedule */}
               <div className="discovery-section-block">
                 <h2 className="discovery-section-title" style={{ fontSize: '12px', marginBottom: '2px' }}>5. OVERALL COMMERCIAL INVESTMENT SCHEDULE</h2>
-                <table className="discovery-pipeline-table">
+                <table className="discovery-pipeline-table" style={{ tableLayout: (proposal.customTableColumns || []).length > 0 ? 'auto' : 'fixed' }}>
                   <thead>
                     <tr>
-                      <th style={{ width: '34%', padding: '3px 5px', fontSize: '11px' }}>INVESTMENT COMPONENT</th>
-                      <th style={{ width: '42%', padding: '3px 5px', fontSize: '11px' }}>COMMERCIAL MODEL & INCLUSIONS</th>
-                      <th style={{ width: '24%', padding: '3px 5px', fontSize: '11px', textAlign: 'right' }}>INVESTMENT (INR / ₹)</th>
+                      <th style={(proposal.customTableColumns || []).length > 0 ? { padding: '3px 5px', fontSize: '11px' } : { width: '34%', padding: '3px 5px', fontSize: '11px' }}>INVESTMENT COMPONENT</th>
+                      <th style={(proposal.customTableColumns || []).length > 0 ? { padding: '3px 5px', fontSize: '11px' } : { width: '42%', padding: '3px 5px', fontSize: '11px' }}>COMMERCIAL MODEL & INCLUSIONS</th>
+                      <th style={(proposal.customTableColumns || []).length > 0 ? { padding: '3px 5px', fontSize: '11px', textAlign: 'right' } : { width: '24%', padding: '3px 5px', fontSize: '11px', textAlign: 'right' }}>INVESTMENT (INR / ₹)</th>
+                      {(proposal.customTableColumns || []).map((col, cIdx) => (
+                        <th key={col.key} style={{ padding: '3px 5px', fontSize: '11px' }}>
+                          <EditableText
+                            value={col.label}
+                            onChange={onUpdateProposal ? (val) => onUpdateProposal((prev) => ({
+                              ...prev,
+                              customTableColumns: (prev.customTableColumns || []).map((c, i) => i === cIdx ? { ...c, label: stripHtml(val) } : c)
+                            })) : undefined}
+                            singleLine={true}
+                          />
+                        </th>
+                      ))}
                     </tr>
                   </thead>
                   <tbody>
-                    {commercialScheduleItems.map((item) => (
+                    {commercialScheduleItems.map((item, cRowIdx) => (
                       <tr key={item.id}>
-                        <td style={{ padding: '3px 5px', fontSize: '11px' }}><strong>{item.component}</strong></td>
-                        <td style={{ padding: '3px 5px', fontSize: '11px', color: '#475569' }}>{item.scope}</td>
-                        <td style={{ padding: '3px 5px', fontSize: '11px', textAlign: 'right', fontWeight: '700', color: '#1e3a8a' }}>{item.investment}</td>
+                        <td style={{ padding: '3px 5px', fontSize: '11px' }}>
+                          <strong>
+                            <EditableText
+                              value={item.component}
+                              onChange={onUpdateProposal ? (val) => onUpdateProposal((prev) => {
+                                const list = [...(prev.commercialScheduleItems || rawCommercialItemsProposal)];
+                                if (!list[cRowIdx]) return prev;
+                                list[cRowIdx] = { ...list[cRowIdx], component: stripHtml(val) };
+                                return { ...prev, commercialScheduleItems: list };
+                              }) : undefined}
+                              singleLine={true}
+                            />
+                          </strong>
+                        </td>
+                        <td style={{ padding: '3px 5px', fontSize: '11px', color: '#475569' }}>
+                          <EditableText
+                            value={item.scope}
+                            onChange={onUpdateProposal ? (val) => onUpdateProposal((prev) => {
+                              const list = [...(prev.commercialScheduleItems || rawCommercialItemsProposal)];
+                              if (!list[cRowIdx]) return prev;
+                              list[cRowIdx] = { ...list[cRowIdx], scope: stripHtml(val) };
+                              return { ...prev, commercialScheduleItems: list };
+                            }) : undefined}
+                          />
+                        </td>
+                        <td style={{ padding: '3px 5px', fontSize: '11px', textAlign: 'right', fontWeight: '700', color: '#1e3a8a' }}>
+                          <EditableText
+                            value={item.investment}
+                            onChange={onUpdateProposal ? (val) => onUpdateProposal((prev) => {
+                              const list = [...(prev.commercialScheduleItems || rawCommercialItemsProposal)];
+                              if (!list[cRowIdx]) return prev;
+                              list[cRowIdx] = { ...list[cRowIdx], investment: stripHtml(val) };
+                              return { ...prev, commercialScheduleItems: list };
+                            }) : undefined}
+                            singleLine={true}
+                          />
+                        </td>
+                        {(proposal.customTableColumns || []).map((col) => (
+                          <td key={col.key} style={{ padding: '3px 5px', fontSize: '11px' }}>
+                            <EditableText
+                              value={item[col.key] || ''}
+                              placeholder="Enter value"
+                              onChange={onUpdateProposal ? (val) => onUpdateProposal((prev) => {
+                                const list = [...(prev.commercialScheduleItems || rawCommercialItemsProposal)];
+                                if (!list[cRowIdx]) return prev;
+                                list[cRowIdx] = { ...list[cRowIdx], [col.key]: stripHtml(val) };
+                                return { ...prev, commercialScheduleItems: list };
+                              }) : undefined}
+                              singleLine={true}
+                            />
+                          </td>
+                        ))}
                       </tr>
                     ))}
                     <tr style={{ background: '#f0f7ff', borderTop: '2px solid #2563eb' }}>
-                      <td colSpan="2" style={{ fontWeight: '800', color: '#1e3a8a', padding: '4px 5px', fontSize: '11px' }}>
+                      <td colSpan={2 + (proposal.customTableColumns || []).length} style={{ fontWeight: '800', color: '#1e3a8a', padding: '4px 5px', fontSize: '11px' }}>
                         Base Activation Package Total (Excl. Consumption & Lic.)
                       </td>
                       <td style={{ textAlign: 'right', fontWeight: '800', color: '#1e3a8a', padding: '4px 5px', fontSize: '11.5px' }}>
-                        {proposal.baseActivationPackageTotal || proposal.basePackageTotal || '₹75,000 + Wallet / Lic.'}
+                        <EditableText value={proposal.baseActivationPackageTotal || proposal.basePackageTotal} fallback="₹75,000 + Wallet / Lic." onChange={onUpdateField ? (val) => onUpdateField('baseActivationPackageTotal', val) : undefined} singleLine={true} />
                       </td>
                     </tr>
                   </tbody>
@@ -3372,35 +3781,11 @@ export function ProposalPreview({ proposal: rawProposal, onUpdateField, onUpdate
                   8. AUTHORIZATION & SIGN-OFF
                 </h2>
 
-                <div style={{ display: 'flex', gap: '10px', width: '100%', boxSizing: 'border-box', marginTop: '2px' }}>
-                  <div style={{ flex: 1, background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: '6px', padding: '7px 11px', boxSizing: 'border-box' }}>
-                    <div style={{ fontWeight: '700', color: '#0f2b6e', fontSize: '12px', marginBottom: '1px' }}>
-                      {proposal.clientSignatoryHeader || `FOR: [${proposal.preparedFor || 'CLIENT COMPANY NAME'}]`}
-                    </div>
-                    <div style={{ fontSize: '10.5px', color: '#64748b', marginBottom: '2px' }}>
-                      {proposal.clientSignatorySub || 'Client Authorized Signatory'}
-                    </div>
-                    <div style={{ height: '18px' }}></div>
-                    <div style={{ borderBottom: '1px dashed #cbd5e1', marginBottom: '3px' }}></div>
-                    <div className="sign-line" style={{ fontSize: '11px', color: '#1e293b' }}>Name: {proposal.clientSignatoryName || '___________________________'}</div>
-                    <div className="sign-line" style={{ fontSize: '11px', color: '#1e293b' }}>Title: {proposal.clientSignatoryTitle || '____________________________'}</div>
-                    <div className="sign-date" style={{ fontSize: '10.5px', color: '#1e293b' }}>Date: {proposal.clientSignDate ? proposal.clientSignDate : (proposal.date ? proposal.date : '____________________________')}</div>
-                  </div>
-
-                  <div style={{ flex: 1, background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: '6px', padding: '7px 11px', boxSizing: 'border-box' }}>
-                    <div style={{ fontWeight: '700', color: '#0f2b6e', fontSize: '12px', marginBottom: '1px' }}>
-                      {proposal.providerSignatoryHeader || 'FOR: ibunify (iGLOBUS)'}
-                    </div>
-                    <div style={{ fontSize: '10.5px', color: '#64748b', marginBottom: '2px' }}>
-                      {proposal.providerSignatorySub || 'Service Provider Signatory'}
-                    </div>
-                    <div style={{ height: '18px' }}></div>
-                    <div style={{ borderBottom: '1px dashed #cbd5e1', marginBottom: '3px' }}></div>
-                    <div className="sign-line" style={{ fontSize: '11px', color: '#1e293b' }}>Name: {proposal.providerSignatoryName || proposal.leadSignatoryName || 'Pavan Chandra Duddilla'}</div>
-                    <div className="sign-line" style={{ fontSize: '11px', color: '#1e293b' }}>Title: {proposal.providerSignatoryTitle || proposal.leadSignatoryTitle || 'Director'}</div>
-                    <div className="sign-date" style={{ fontSize: '10.5px', color: '#1e293b' }}>Date: {proposal.providerSignDate ? proposal.providerSignDate : (proposal.date ? proposal.date : '____________________________')}</div>
-                  </div>
-                </div>
+                <EditableSignoffGrid
+                  proposal={proposal}
+                  onUpdateField={onUpdateField}
+                  compact={true}
+                />
               </div>
             </div>
           </div>
